@@ -3,7 +3,7 @@ import type { TimedWord } from '../types';
 import {
   batchWords, breakLines, countWords, linesToSegments, locateLines, mergeWords, resyncSegments, splitText, tidySegments,
 } from '../utils/captions';
-import { applyHouseStyle } from '../utils/style';
+import { applyHouseStyle, capitalizeNames } from '../utils/style';
 import { applyReplacements } from '../utils/replacements';
 
 const speak = (text: string, startMs = 0): TimedWord[] =>
@@ -87,8 +87,19 @@ describe('locateLines', () => {
 });
 
 describe('applyHouseStyle', () => {
-  const style = (text: string, foreign: string[] = [], language = 'Bahasa Indonesia') =>
-    applyHouseStyle([{ first: 0, last: 20, text }], foreign, language)[0].text;
+  const style = (text: string, foreign: string[] = [], language = 'Bahasa Indonesia', glossary: any[] = []) =>
+    applyHouseStyle([{ first: 0, last: 20, text }], foreign, language, glossary)[0].text;
+
+  it('writes standard words but keeps nggak', () =>
+    expect(style('Udah gimana kalo gak pake aja, gajah')).toBe('Sudah bagaimana kalau nggak pakai saja, gajah'));
+  it('keeps role names and Shopee products upright', () =>
+    expect(style('seller live di shopee live pakai shopee pay', ['seller', 'live'])).toBe('Seller <i>live</i> di Shopee Live pakai ShopeePay'));
+  it('applies team names and words', () =>
+    expect(style('budi santoso bahas live commerce dan hook', ['live commerce'], undefined, [
+      { text: 'Budi Santoso', kind: 'name' }, { text: 'Live Commerce', kind: 'name' }, { text: 'hook', kind: 'italic' },
+    ])).toBe('Budi Santoso bahas Live Commerce dan <i>hook</i>'));
+  it('capitalizes names without flattening inner capitals', () =>
+    expect(capitalizeNames('kata dewi lestari dari tiktok', ['dewi lestari', 'TikTok'])).toBe('kata Dewi Lestari dari TikTok'));
 
   it('enforces spelling and capitals', () =>
     expect(style('Enggak semua seller dan pembeli shopee buka seller center')).toBe('Nggak semua Seller dan Pembeli Shopee buka Seller Centre'));
@@ -116,6 +127,20 @@ describe('tidySegments', () => {
       expect(s.end > s.start).toBe(true);
       if (i) expect(s.start >= tidy[i - 1].end).toBe(true);
     });
+  });
+});
+
+describe('readability', () => {
+  it('splits lines over 84 characters', () => {
+    const words = speak(Array(10).fill('pertanggungjawaban').join(' '));
+    const segments = linesToSegments([{ first: 0, last: 9, text: words.map((w) => w.text).join(' ') }], words);
+    expect(segments.every((s) => s.text.length <= 84)).toBe(true);
+  });
+
+  it('holds short cues for a second only where there is room', () => {
+    const at = (start: number, end: number, text: string) => ({ start: `00:00:0${start},000`, end: `00:00:0${end},000`, text });
+    const [a, b] = tidySegments([{ ...at(1, 1, 'a'), end: '00:00:01,400' }, { start: '00:00:01,600', end: '00:00:01,900', text: 'b' }]);
+    expect([a.end, b.end]).toEqual(['00:00:01,600', '00:00:02,600']);
   });
 });
 

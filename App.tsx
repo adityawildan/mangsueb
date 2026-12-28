@@ -3,10 +3,12 @@ import { AppStatus, SubtitleSegment, TimedWord } from './types';
 import { generateTranscription, JobCache, Progress } from './services/geminiService';
 import { checkSession } from './services/api';
 import { ErrorView, explainError, StudioError } from './services/errors';
+import { Glossary, loadGlossary } from './services/glossary';
 import { resyncSegments, tidySegments } from './utils/captions';
 import { applyReplacements, ReplacementTerm } from './utils/replacements';
 import { convertToSRT, parseSRT } from './utils/srtConverter';
 import PasscodeGate from './components/PasscodeGate';
+import RuleBook from './components/RuleBook';
 import FileUpload from './components/FileUpload';
 import TranscriptionDisplay from './components/TranscriptionDisplay';
 import Loader from './components/Loader';
@@ -30,12 +32,33 @@ const App: React.FC = () => {
   const [error, setError] = useState<ErrorView | null>(null);
   const [notice, setNotice] = useState<string>('');
   const [progress, setProgress] = useState<Progress>({ message: '', fraction: 0 });
+  const [glossary, setGlossary] = useState<Glossary | null>(null);
+  const [glossaryError, setGlossaryError] = useState('');
+  const [showRules, setShowRules] = useState(false);
   const jobCache = useRef<JobCache>(new Map());
 
   useEffect(() => {
     // The passcode screen explains any problem other than a missing session.
     checkSession().then(() => setAccess('open'), () => setAccess('locked'));
   }, []);
+
+  /** Gets the latest team list, falling back to the last one seen. */
+  const refreshGlossary = useCallback(async (): Promise<Glossary | null> => {
+    try {
+      const latest = await loadGlossary();
+      setGlossary(latest);
+      setGlossaryError('');
+      return latest;
+    } catch (cause) {
+      setGlossaryError(explainError(cause).message);
+      return null;
+    }
+  }, []);
+
+  const openRules = () => {
+    setShowRules(true);
+    refreshGlossary();
+  };
 
   const showError = (cause: unknown) => {
     setError(explainError(cause));
@@ -63,12 +86,17 @@ const App: React.FC = () => {
     setProgress({ message: '', fraction: 0 });
 
     try {
-      const result = await generateTranscription(file, language, jobCache.current, setProgress);
+      const latest = await refreshGlossary();
+      const terms = (latest ?? glossary)?.terms ?? [];
+      const result = await generateTranscription(file, language, terms, jobCache.current, setProgress);
       setWords(result.words);
       setSrtContent(convertToSRT(applyReplacements(result.segments, replacements)));
-      if (result.partlyUnstyled) {
-        setNotice('The AI could not polish some lines. Please check their punctuation and line breaks.');
-      }
+      setNotice(
+        [
+          result.partlyUnstyled && 'The AI could not polish some lines. Please check their punctuation and line breaks.',
+          !latest && 'Your saved names could not be refreshed, so recent changes to them may be missing.',
+        ].filter(Boolean).join(' '),
+      );
       setStatus(AppStatus.Success);
     } catch (cause) {
       console.error(cause);
@@ -80,7 +108,7 @@ const App: React.FC = () => {
       }
       showError(cause);
     }
-  }, [file, language, replacements]);
+  }, [file, language, replacements, glossary, refreshGlossary]);
 
   const handleResync = (segments: SubtitleSegment[]) => {
     const { segments: aligned, matched } = resyncSegments(segments, words);
@@ -125,6 +153,9 @@ const App: React.FC = () => {
   const renderMainContent = () => {
     if (access === 'checking') return null;
     if (access === 'locked') return <PasscodeGate onUnlock={() => setAccess('open')} />;
+    if (showRules) {
+      return <RuleBook glossary={glossary} loadError={glossaryError} onChange={setGlossary} onClose={() => setShowRules(false)} />;
+    }
     switch (status) {
       case AppStatus.Processing:
         return <div className="mt-8"><Loader message={progress.message} progress={progress.fraction} /></div>;
@@ -217,11 +248,11 @@ const App: React.FC = () => {
   return (
     <div className="min-h-screen relative flex flex-col">
       <Background />
-      <Navbar />
+      <Navbar onOpenRules={access === 'open' && !showRules ? openRules : undefined} />
       
-      {status === AppStatus.Idle && <Hero />}
+      {status === AppStatus.Idle && !showRules && <Hero />}
 
-      <main id="transcribe" className={`flex-1 w-full flex flex-col items-center justify-center px-4 transition-all duration-700 ${status === AppStatus.Idle ? 'pb-12' : 'pt-24 pb-24'}`}>
+      <main id="transcribe" className={`flex-1 w-full flex flex-col items-center justify-center px-4 transition-all duration-700 ${status === AppStatus.Idle && !showRules ? 'pb-12' : 'pt-24 pb-24'}`}>
         {renderMainContent()}
       </main>
 

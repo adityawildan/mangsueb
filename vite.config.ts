@@ -9,6 +9,9 @@ const localApi = (env: Record<string, string>): Plugin => ({
       'POST /api/transcribe': ['/server/gemini.ts', 'handleTranscribe'],
       'POST /api/captions': ['/server/gemini.ts', 'handleCaptions'],
       'GET /api/session': ['/server/session.ts', 'handleSessionCheck'],
+      'GET /api/glossary': ['/server/glossary.ts', 'handleGlossaryList'],
+      'POST /api/glossary': ['/server/glossary.ts', 'handleGlossaryAdd'],
+      'DELETE /api/glossary': ['/server/glossary.ts', 'handleGlossaryRemove'],
       'POST /api/session': ['/server/session.ts', 'handleSignIn'],
     };
     server.middlewares.use(async (req, res, next) => {
@@ -20,7 +23,7 @@ const localApi = (env: Record<string, string>): Plugin => ({
         const request = new Request(`http://localhost${req.url}`, {
           method: req.method,
           headers: req.headers as Record<string, string>,
-          body: req.method === 'POST' ? Buffer.concat(chunks) : undefined,
+          body: req.method !== 'GET' ? Buffer.concat(chunks) : undefined,
         });
         const module = await server.ssrLoadModule(handler[0]);
         const response: Response = await module[handler[1]](request, env);

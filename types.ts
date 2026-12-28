@@ -18,6 +18,12 @@ export interface CaptionLine {
   text: string;
 }
 
+/** A term the team added in the Rule Book. */
+export interface GlossaryTerm {
+  text: string;
+  kind: 'name' | 'italic';
+}
+
 export type ErrorCode =
   | 'config'
   | 'passcode'
@@ -33,6 +39,8 @@ export type ErrorCode =
   | 'truncated'
   | 'bad_request'
   | 'network'
+  | 'storage'
+  | 'invalid_term'
   | 'invalid_file'
   | 'empty'
   | 'unknown';

@@ -14,8 +14,8 @@ server and is never sent to the browser.
 3. `/api/captions` sends the words to a Gemini text model, which fixes
    punctuation, chooses line breaks and lists the foreign words. The timing
    always comes from step 2.
-4. The browser applies the fixed rules in code (`utils/style.ts`): "nggak",
-   capitals, italics and their exceptions, 12 words per line, and no line ending
+4. The browser applies the fixed rules in code (`utils/style.ts`): standard
+   spelling, capitals, italics and their exceptions, 12 words per line, and no line ending
    in a connector.
 
 The text model's instructions and the Shopee vocabulary are in
@@ -50,6 +50,19 @@ Gemini API instead.
 `GEMINI_TRANSCRIBE_MODEL` and `GEMINI_TEXT_MODEL` optionally switch models
 without a code change. The default text model, Gemini 3.8 Flash, has a very small
 free quota; use `gemini-3.5-flash-lite` with a free key.
+
+## Team names and words
+
+The **Rule Book** page lists the style rules and lets the team add names (exact
+capitals, never italic) and foreign words (always italic).
+
+Without storage, each browser keeps its own list. To share one list: in Vercel,
+open **Storage**, create a free **Upstash Redis** database, connect it to this
+project, and redeploy. Lists already saved in a browser move to the shared one
+the next time that browser opens the Rule Book.
+
+If you change a built-in rule, update `utils/style.ts`, `server/gemini.ts` and
+the list in `components/RuleBook.tsx`.
 
 ## Notes
 
