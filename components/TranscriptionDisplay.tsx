@@ -5,7 +5,7 @@ import { parseSRT, convertToSRT, normalizeTimestamp, timecodeToMs, msToTimecode 
 import { ReplaceIcon, PlusIcon, TrashIcon, ScissorsIcon } from './Icon';
 import TermReplacement from './TermReplacement';
 import { applyReplacements, ReplacementTerm } from '../utils/replacements';
-import { countWords, MAX_WORDS_PER_LINE, splitText } from '../utils/captions';
+import { countChars, countWords, isTooLong, splitText } from '../utils/captions';
 
 interface TranscriptionDisplayProps {
   srtContent: string;
@@ -208,22 +208,22 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
                                     }}
                                     onChange={(e) => handleSegmentChange(idx, 'text', e.target.value)}
                                     className={`w-full bg-transparent font-normal focus:outline-none resize-none text-[16px] p-1 leading-relaxed overflow-hidden whitespace-nowrap placeholder:text-slate-800 transition-colors ${
-                                        countWords(segment.text) > MAX_WORDS_PER_LINE ? 'text-red-400' : 'text-white/95'
+                                        isTooLong(segment.text) ? 'text-red-400' : 'text-white/95'
                                     }`}
                                     rows={1}
                                     spellCheck={false}
                                     placeholder="Transcription content..."
                                 />
-                                {countWords(segment.text) > MAX_WORDS_PER_LINE && (
+                                {isTooLong(segment.text) && (
                                     <div className="absolute -top-4 right-0 text-[8px] font-bold text-red-500 uppercase tracking-tighter bg-red-500/10 px-1.5 py-0.5 rounded border border-red-500/20">
-                                        {countWords(segment.text)} WORDS • TOO LONG
+                                        {countWords(segment.text)} WORDS • {countChars(segment.text)} CHARACTERS • TOO LONG
                                     </div>
                                 )}
                             </div>
 
                             {/* Actions Column */}
                             <div className="flex gap-2 opacity-0 group-hover/container:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-                                {countWords(segment.text) > MAX_WORDS_PER_LINE && (
+                                {isTooLong(segment.text) && (
                                     <button 
                                         onClick={() => splitSegment(idx)} 
                                         title="Split segment" 

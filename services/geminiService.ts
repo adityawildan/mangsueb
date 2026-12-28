@@ -1,11 +1,13 @@
-import type { CaptionLine, SubtitleSegment, TimedWord } from '../types';
+import type { CaptionLine, GlossaryTerm, SubtitleSegment, TimedWord } from '../types';
 import { batchWords, breakLines, linesToSegments, locateLines, mergeWords, tidySegments } from '../utils/captions';
 import { splitMp3 } from '../utils/mp3';
-import { applyHouseStyle } from '../utils/style';
+import { applyHouseStyle, capitalizeNames } from '../utils/style';
 import { requestJson } from './api';
 import { StudioError } from './errors';
 
 const MAX_ATTEMPTS = 4;
+/** Names travel in the address of audio requests, so their total length is limited. */
+const MAX_NAME_QUERY_LENGTH = 4000;
 /** Free keys allow few requests per minute, so waiting is normal on long files. */
 const MAX_QUOTA_ATTEMPTS = 8;
 const PARALLEL_REQUESTS = 3;
@@ -65,11 +67,13 @@ const mapParallel = async <T, R>(items: T[], task: (item: T, index: number) => P
 export const generateTranscription = async (
   file: File,
   language: string,
+  glossary: GlossaryTerm[],
   cache: JobCache,
   onProgress: (progress: Progress) => void,
 ): Promise<TranscriptionResult> => {
+  const names = glossary.filter((term) => term.kind === 'name').map((term) => term.text);
   const cached = async <T>(key: string, run: () => Promise<T>): Promise<T> => {
-    const fullKey = `${language}:${key}`;
+    const fullKey = `${language}:${names.join()}:${key}`;
     if (!cache.has(fullKey)) cache.set(fullKey, await run());
     return cache.get(fullKey) as T;
   };
@@ -78,6 +82,12 @@ export const generateTranscription = async (
   const chunks = splitMp3(new Uint8Array(await file.arrayBuffer()));
   if (chunks.length === 0) throw new StudioError('invalid_file', 'No MP3 audio was found in this file.');
 
+  let audioUrl = `/api/transcribe?language=${encodeURIComponent(language)}`;
+  for (const name of names) {
+    const next = `${audioUrl}&name=${encodeURIComponent(name)}`;
+    if (next.length <= MAX_NAME_QUERY_LENGTH) audioUrl = next;
+  }
+
   // Listening is the slower stage, so it gets most of the progress bar.
   let heard = 0;
   const reportHeard = () =>
@@ -85,8 +95,7 @@ export const generateTranscription = async (
   reportHeard();
   const transcripts = await mapParallel(chunks, async (chunk, i) => {
     const words = await cached(`audio:${i}`, async (): Promise<TimedWord[]> => {
-      const url = `/api/transcribe?language=${encodeURIComponent(language)}`;
-      return (await post(url, chunk.bytes as BodyInit, 'application/octet-stream')).words;
+      return (await post(audioUrl, chunk.bytes as BodyInit, 'application/octet-stream')).words;
     });
     heard++;
     reportHeard();
@@ -103,15 +112,17 @@ export const generateTranscription = async (
   reportWritten();
   const styled = await mapParallel(batches, async (batch, i) => {
     const answer = await cached(`captions:${i}`, async () => {
-      const body = JSON.stringify({ words: batch.map((w) => w.text), language });
+      const body = JSON.stringify({ words: batch.map((w) => w.text), language, names });
       const foreignTerms: string[] = [];
+      const found: string[] = [];
       for (let attempt = 0; attempt < 2; attempt++) {
         const result = await post('/api/captions', body, 'application/json');
         foreignTerms.push(...result.foreignTerms);
+        found.push(...result.names);
         const lines = locateLines(result.lines, batch);
-        if (lines) return { lines, foreignTerms };
+        if (lines) return { lines, foreignTerms, names: found };
       }
-      return { lines: null, foreignTerms };
+      return { lines: null, foreignTerms, names: found };
     });
     written++;
     reportWritten();
@@ -123,11 +134,13 @@ export const generateTranscription = async (
   let offset = 0;
   batches.forEach((batch, i) => {
     for (const line of styled[i].lines ?? breakLines(batch)) {
-      lines.push({ ...line, first: line.first + offset, last: line.last + offset });
+      // Names found by the AI apply only nearby: "Bunga" is a person in one place and a flower in another.
+      lines.push({ ...line, text: capitalizeNames(line.text, styled[i].names), first: line.first + offset, last: line.last + offset });
     }
     offset += batch.length;
   });
-  const foreignTerms = styled.flatMap((batch) => batch.foreignTerms);
-  const segments = linesToSegments(applyHouseStyle(lines, foreignTerms, language), words);
+  const foundNames = new Set(styled.flatMap((batch) => batch.names).map((name) => name.toLowerCase()));
+  const foreignTerms = styled.flatMap((batch) => batch.foreignTerms).filter((term) => !foundNames.has(term.toLowerCase()));
+  const segments = linesToSegments(applyHouseStyle(lines, foreignTerms, language, glossary), words);
   return { segments: tidySegments(segments), words, partlyUnstyled: styled.some((batch) => !batch.lines) };
 };

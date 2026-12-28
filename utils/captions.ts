@@ -1,8 +1,13 @@
 import type { CaptionLine, SubtitleSegment, TimedWord } from '../types';
+import { standardWord } from './spelling';
 import { msToTimecode, timecodeToMs } from './srtConverter';
 
 export const MAX_WORDS_PER_LINE = 12;
+/** Two rows of 42 characters. */
+export const MAX_CHARS_PER_LINE = 84;
 const MIN_CUE_MS = 300;
+/** How long a cue stays when nothing follows it too soon. */
+const COMFORTABLE_CUE_MS = 1000;
 const PAUSE_MS = 700;
 const CONNECTORS = new Set([
   'dan', 'atau', 'di', 'ke', 'dari', 'untuk', 'tetapi', 'tapi', 'karena', 'yang', 'dengan',
@@ -11,9 +16,14 @@ const CONNECTORS = new Set([
 
 export const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
 
+export const countChars = (text: string): number => text.replace(/<[^>]*>/g, '').trim().length;
+
+export const isTooLong = (text: string): boolean =>
+  countWords(text) > MAX_WORDS_PER_LINE || countChars(text) > MAX_CHARS_PER_LINE;
+
 const normalize = (word: string): string => {
   const bare = word.toLowerCase().replace(/<[^>]*>/g, '').replace(/[^\p{L}\p{N}]/gu, '');
-  return bare === 'enggak' ? 'nggak' : bare;
+  return standardWord(bare);
 };
 
 export const isConnector = (word: string): boolean => CONNECTORS.has(normalize(word));
@@ -122,7 +132,7 @@ export const splitText = (text: string): [string, string] => {
 
 export const linesToSegments = (lines: CaptionLine[], words: TimedWord[]): SubtitleSegment[] =>
   lines.flatMap((line): SubtitleSegment[] => {
-    if (countWords(line.text) > MAX_WORDS_PER_LINE && line.last > line.first) {
+    if (isTooLong(line.text) && countWords(line.text) > 1 && line.last > line.first) {
       const [left, right] = splitText(line.text);
       const share = countWords(left) / countWords(line.text);
       const middle = Math.min(line.last, line.first + Math.max(1, Math.round((line.last - line.first + 1) * share)));
@@ -150,6 +160,10 @@ export const tidySegments = (segments: SubtitleSegment[]): SubtitleSegment[] => 
       cue.end = Math.max(next.start, cue.start + MIN_CUE_MS);
       next.start = cue.end;
     }
+  });
+  cues.forEach((cue, i) => {
+    const limit = cues[i + 1]?.start ?? Infinity;
+    cue.end = Math.max(cue.end, Math.min(cue.start + COMFORTABLE_CUE_MS, limit));
   });
   return cues.map((c) => ({ text: c.text, start: msToTimecode(c.start), end: msToTimecode(c.end) }));
 };
