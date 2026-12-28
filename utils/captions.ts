@@ -16,6 +16,8 @@ const normalize = (word: string): string => {
   return bare === 'enggak' ? 'nggak' : bare;
 };
 
+export const isConnector = (word: string): boolean => CONNECTORS.has(normalize(word));
+
 /** Joins the words of overlapping chunks, switching over at the widest pause in the overlap. */
 export const mergeWords = (chunks: { words: TimedWord[]; startMs: number; endMs: number }[]): TimedWord[] => {
   let merged: TimedWord[] = [];
@@ -58,7 +60,7 @@ export const mergeWords = (chunks: { words: TimedWord[]; startMs: number; endMs:
 };
 
 /** Groups words into batches for the caption model, ending each at a pause when possible. */
-export const batchWords = (words: TimedWord[], size = 250): TimedWord[][] => {
+export const batchWords = (words: TimedWord[], size = 150): TimedWord[][] => {
   const batches: TimedWord[][] = [];
   let start = 0;
   while (words.length - start > size) {
@@ -94,7 +96,7 @@ export const breakLines = (words: TimedWord[]): CaptionLine[] => {
       first = i + 1;
     } else if (length >= 9) {
       let last = i;
-      while (last > first && CONNECTORS.has(normalize(words[last].text))) last--;
+      while (last > first && isConnector(words[last].text)) last--;
       if (last === first) last = i;
       push(first, last);
       first = last + 1;
@@ -104,22 +106,11 @@ export const breakLines = (words: TimedWord[]): CaptionLine[] => {
   return lines;
 };
 
-/** Accepts the model's lines only if they cover every word once, in order. */
-export const isCompleteCover = (lines: unknown, wordCount: number): lines is CaptionLine[] => {
-  if (!Array.isArray(lines)) return false;
-  let next = 0;
-  for (const line of lines) {
-    if (line?.first !== next || !Number.isInteger(line.last) || line.last < next) return false;
-    if (typeof line.text !== 'string' || !line.text.trim()) return false;
-    next = line.last + 1;
-  }
-  return next === wordCount;
-};
-
 /** Halves a line without leaving an <i> tag open on either side. */
 export const splitText = (text: string): [string, string] => {
   const words = text.trim().split(/\s+/);
-  const middle = Math.ceil(words.length / 2);
+  let middle = Math.ceil(words.length / 2);
+  while (middle > 1 && isConnector(words[middle - 1])) middle--;
   let left = words.slice(0, middle).join(' ');
   let right = words.slice(middle).join(' ');
   if (left.lastIndexOf('<i>') > left.lastIndexOf('</i>')) {
@@ -132,8 +123,9 @@ export const splitText = (text: string): [string, string] => {
 export const linesToSegments = (lines: CaptionLine[], words: TimedWord[]): SubtitleSegment[] =>
   lines.flatMap((line): SubtitleSegment[] => {
     if (countWords(line.text) > MAX_WORDS_PER_LINE && line.last > line.first) {
-      const middle = Math.ceil((line.first + line.last) / 2);
       const [left, right] = splitText(line.text);
+      const share = countWords(left) / countWords(line.text);
+      const middle = Math.min(line.last, line.first + Math.max(1, Math.round((line.last - line.first + 1) * share)));
       return linesToSegments(
         [
           { first: line.first, last: middle - 1, text: left },
@@ -209,6 +201,54 @@ const matchTokens = (a: string[], b: string[]): Int32Array => {
     else i--;
   }
   return matches;
+};
+
+/**
+ * Works out which spoken words each written line covers. The text itself is
+ * compared with the speech, because language models often miscount indexes.
+ * Returns null when the lines do not represent the speech.
+ */
+export const locateLines = (answer: unknown, words: TimedWord[]): CaptionLine[] | null => {
+  if (!Array.isArray(answer)) return null;
+  const lines = answer.filter((line) => typeof line?.text === 'string' && line.text.replace(/<[^>]*>/g, '').trim());
+  if (lines.length === 0 || lines.length > words.length) return null;
+
+  const tokens = lines.map((line) => (line.text as string).split(/\s+/).map(normalize).filter(Boolean));
+  const all = tokens.flat();
+  const matches = matchTokens(all, words.map((w) => normalize(w.text)));
+  const hits = matches.reduce((sum, match) => sum + (match >= 0 ? 1 : 0), 0);
+  // Translated lines share few words with the speech, so only their indexes can place them.
+  const useText = hits >= words.length * 0.6 && hits >= all.length * 0.6;
+
+  if (!useText) {
+    // Tolerate small slips in the indexes, but not a wholesale loss of position.
+    const slack = Math.max(1, words.length * 0.1);
+    const end = lines[lines.length - 1].last;
+    if (!(lines[0].first <= slack) || !(Math.abs(end - (words.length - 1)) <= slack)) return null;
+  }
+
+  let offset = 0;
+  let expected = 0;
+  const starts: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let start = expected;
+    if (useText) {
+      const firstHit = tokens[i].findIndex((_, k) => matches[offset + k] >= 0);
+      if (firstHit >= 0) start = matches[offset + firstHit] - firstHit;
+      offset += tokens[i].length;
+    } else {
+      if (!Number.isInteger(lines[i].first)) return null;
+      start = lines[i].first;
+      if (i > 0 && start <= starts[i - 1]) return null;
+      if (start >= words.length) return null;
+    }
+    const lowest = i === 0 ? 0 : starts[i - 1] + 1;
+    const highest = i === 0 ? 0 : words.length - (lines.length - i);
+    starts.push(Math.min(highest, Math.max(lowest, start)));
+    expected = starts[i] + tokens[i].length;
+  }
+
+  return lines.map((line, i) => ({ first: starts[i], last: (starts[i + 1] ?? words.length) - 1, text: line.text.trim() }));
 };
 
 /**

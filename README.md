@@ -11,11 +11,15 @@ server and is never sent to the browser.
 1. The browser splits the MP3 into chunks of up to 5 minutes / 4 MB.
 2. `/api/transcribe` sends each chunk to **Gemini Transcribe 1**, which returns
    every word with its own start and end time.
-3. `/api/captions` sends the words to **Gemini 3.8 Flash**, which applies the
-   language, capitalization and italics rules and chooses the line breaks. The
-   timing always comes from step 2.
+3. `/api/captions` sends the words to a Gemini text model, which fixes
+   punctuation, chooses line breaks and lists the foreign words. The timing
+   always comes from step 2.
+4. The browser applies the fixed rules in code (`utils/style.ts`): "nggak",
+   capitals, italics and their exceptions, 12 words per line, and no line ending
+   in a connector.
 
-The style rules and the Shopee vocabulary are in `server/gemini.ts`.
+The text model's instructions and the Shopee vocabulary are in
+`server/gemini.ts`.
 
 ## Run locally
 
@@ -44,7 +48,8 @@ now come from the server, so Google would block them. Restrict the key to the
 Gemini API instead.
 
 `GEMINI_TRANSCRIBE_MODEL` and `GEMINI_TEXT_MODEL` optionally switch models
-without a code change.
+without a code change. The default text model, Gemini 3.8 Flash, has a very small
+free quota; use `gemini-3.5-flash-lite` with a free key.
 
 ## Notes
 
