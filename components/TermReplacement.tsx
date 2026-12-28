@@ -1,12 +1,8 @@
 
 import React from 'react';
 import { PlusIcon, TrashIcon, SparklesIcon } from './Icon';
+import type { ReplacementTerm } from '../utils/replacements';
 
-export interface ReplacementTerm {
-    id: string;
-    from: string;
-    to: string;
-}
 
 interface TermReplacementProps {
   replacements: ReplacementTerm[];
@@ -17,7 +13,7 @@ interface TermReplacementProps {
 const TermReplacement: React.FC<TermReplacementProps> = ({ 
     replacements, 
     onReplacementsChange,
-    description = "Studio logic replaces global sequence matches post-process."
+    description = "Replaces matching whole words after transcription."
 }) => {
   const addTerm = () => {
     onReplacementsChange([...replacements, { id: Date.now().toString(), from: '', to: '' }]);

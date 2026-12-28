@@ -1,34 +1,42 @@
-import path from 'path';
 import { fileURLToPath } from 'url';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 
-// Fix for __dirname in ESM environment
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-export default defineConfig(() => {
-    return {
-      // Polyfill: some dependencies (like @google/genai) check `process.env`
-      // internally, which doesn't exist in a real browser. Replacing it with
-      // an empty object here prevents a "process is not defined" crash.
-      define: {
-        'process.env': '{}',
-      },
-      resolve: {
-        alias: {
-          '@': path.resolve(__dirname, '.'),
-        }
-      },
-      optimizeDeps: {
-        entries: [
-          'index.html',
-          'index.tsx',
-          'App.tsx',
-          'components/**/*.tsx',
-          'utils/**/*.ts',
-          'services/geminiService.ts'
-        ],
-        include: ['@google/genai']
-      }
+/** Serves the Vercel functions in /api during `npm run dev`. */
+const localApi = (env: Record<string, string>): Plugin => ({
+  name: 'local-api',
+  configureServer(server) {
+    const handlers: Record<string, string> = {
+      '/api/transcribe': 'handleTranscribe',
+      '/api/captions': 'handleCaptions',
     };
+    server.middlewares.use(async (req, res, next) => {
+      const handler = handlers[(req.url ?? '').split('?')[0]];
+      if (!handler || req.method !== 'POST') return next();
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const request = new Request(`http://localhost${req.url}`, {
+          method: 'POST',
+          headers: req.headers as Record<string, string>,
+          body: Buffer.concat(chunks),
+        });
+        const module = await server.ssrLoadModule('/server/gemini.ts');
+        const response: Response = await module[handler](request, env);
+        res.statusCode = response.status;
+        response.headers.forEach((value, name) => res.setHeader(name, value));
+        res.end(await response.text());
+      } catch (error) {
+        next(error);
+      }
+    });
+  },
 });
+
+export default defineConfig(({ mode }) => ({
+  // The empty prefix loads every variable for the local API only. Vite still
+  // exposes nothing to the browser unless its name starts with VITE_.
+  plugins: [localApi(loadEnv(mode, process.cwd(), ''))],
+  resolve: {
+    alias: { '@': fileURLToPath(new URL('.', import.meta.url)) },
+  },
+}));

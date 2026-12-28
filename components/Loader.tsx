@@ -27,12 +27,13 @@ const LONG_PROCESS_TEXTS = [
 ];
 
 interface LoaderProps {
-  message?: string;
+  message: string;
+  /** 0 to 1. */
+  progress: number;
 }
 
-const Loader: React.FC<LoaderProps> = ({ message }) => {
+const Loader: React.FC<LoaderProps> = ({ message, progress }) => {
   const [textIndex, setTextIndex] = useState(0);
-  const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
@@ -40,19 +41,17 @@ const Loader: React.FC<LoaderProps> = ({ message }) => {
       setTextIndex((prev) => (prev + 1) % STATUS_TEXTS.length);
     }, 2800);
 
-    const progressInterval = setInterval(() => {
-      setProgress(prev => (prev < 98 ? prev + Math.random() * 0.8 : prev));
+    const elapsedInterval = setInterval(() => {
       setElapsed(prev => prev + 0.2);
     }, 200);
 
     return () => {
       clearInterval(textInterval);
-      clearInterval(progressInterval);
+      clearInterval(elapsedInterval);
     };
   }, []);
 
   const getStatus = () => {
-    if (message) return message;
     if (elapsed > 30) {
       return LONG_PROCESS_TEXTS[Math.floor((elapsed / 5) % LONG_PROCESS_TEXTS.length)];
     }
@@ -84,12 +83,12 @@ const Loader: React.FC<LoaderProps> = ({ message }) => {
         <div className="w-full h-0.5 bg-white/5 rounded-full overflow-hidden mb-2">
             <div 
                 className="h-full bg-secondary transition-all duration-500 ease-out shadow-[0_0_15px_rgba(238,77,45,0.6)]"
-                style={{ width: `${progress}%` }}
+                style={{ width: `${Math.round(progress * 100)}%` }}
             ></div>
         </div>
         <div className="flex justify-between w-full">
             <div className="text-[10px] font-mono text-slate-500 tracking-widest uppercase">
-                Studio_Proc_v3.1
+                {message}
             </div>
             <div className="text-[10px] font-mono text-slate-500 tracking-widest uppercase">
                 {Math.floor(elapsed)}s

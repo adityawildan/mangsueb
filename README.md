@@ -3,40 +3,50 @@
 An AI-powered MP3 -> SRT subtitle generator, tuned for Bahasa Indonesia (EYD-style)
 and Shopee-specific terminology, running on Gemini.
 
-This is a **static app** with a **baked-in API key** -- your team doesn't need
-their own Gemini key or any login. The key lives only as a build-time
-environment variable, never committed to git, and is locked to your deployed
-domain so it can't be reused elsewhere if someone finds it.
+Your team needs no login or key of their own. The Gemini key stays on the
+server and is never sent to the browser.
+
+## How it works
+
+1. The browser splits the MP3 into chunks of up to 5 minutes / 4 MB.
+2. `/api/transcribe` sends each chunk to **Gemini Transcribe 1**, which returns
+   every word with its own start and end time.
+3. `/api/captions` sends the words to **Gemini 3.8 Flash**, which applies the
+   language, capitalization and italics rules and chooses the line breaks. The
+   timing always comes from step 2.
+
+The style rules and the Shopee vocabulary are in `server/gemini.ts`.
 
 ## Run locally
 
-**Prerequisites:** Node.js
+**Prerequisites:** Node.js 22
 
-1. Install dependencies:
-   `npm install`
-2. Copy `.env.example` to `.env.local` and paste in your own Gemini API key
-   (get one free at https://aistudio.google.com/apikey)
-3. Run the app:
-   `npm run dev`
+1. `npm install`
+2. Copy `.env.example` to `.env.local` and paste in a Gemini API key
+   (create one at https://aistudio.google.com/apikey)
+3. `npm run dev`
 
-## Deploy (Vercel / Netlify)
+Checks: `npm test`, `npm run lint`, `npm run build`.
 
-1. Push this repo to GitHub (or drag the folder into Vercel/Netlify directly)
-2. In your hosting provider's dashboard, go to
-   **Project Settings > Environment Variables** and add:
-   `VITE_GEMINI_API_KEY` = your key
-3. Deploy / redeploy -- the key gets baked into the build at that point
-4. **Lock the key down** (important, do this once): in Google Cloud Console ->
-   APIs & Services -> Credentials -> your key -> Application restrictions ->
-   **HTTP referrers**, add your deployed domain, e.g. `https://your-app.vercel.app/*`.
-   This means the key only works when called from your site -- copying it
-   elsewhere won't do anything.
-5. Share the deployed URL with your team. No login, no per-person key needed.
+## Deploy (Vercel)
+
+1. Create a **new** Gemini API key. Do not reuse a key that was ever deployed as
+   `VITE_GEMINI_API_KEY`: it was visible in the public website's code.
+2. In **Project Settings > Environment Variables**, add `GEMINI_API_KEY`, and
+   delete `VITE_GEMINI_API_KEY`.
+3. Redeploy.
+4. Delete the old key in Google AI Studio.
+
+Do **not** put an HTTP referrer (website) restriction on the new key. Requests
+now come from the server, so Google would block them. Restrict the key to the
+Gemini API instead.
+
+`GEMINI_TRANSCRIBE_MODEL` and `GEMINI_TEXT_MODEL` optionally switch models
+without a code change.
 
 ## Notes
 
-- Never commit `.env.local` or any file containing the real key -- it's
-  already covered by `.gitignore` (the `*.local` rule).
-- Only `.mp3` files up to 50MB are supported (see `App.tsx` to adjust).
-- If usage ever grows a lot, keep an eye on Google Cloud billing/quota for
-  this key, since it's now shared across the whole team.
+- Only `.mp3` files up to 50 MB are supported (see `App.tsx`).
+- The API only accepts requests from the site itself, but that is not a login:
+  anyone who can open the site can use your quota. To limit access, turn on
+  Vercel's Deployment Protection, and set a budget alert in Google Cloud.

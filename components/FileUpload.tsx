@@ -66,7 +66,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileChange }) => {
          {[
            { label: 'SUPPORT', val: 'MP3 ONLY' },
            { label: 'LIMIT', val: '50 MB' },
-           { label: 'CORE', val: 'PRO v3.1' }
+           { label: 'CORE', val: 'GEMINI' }
          ].map((stat, i) => (
            <div key={i} className="text-center">
              <div className="text-[7px] font-normal text-slate-400 mb-0.5 uppercase tracking-tighter">{stat.label}</div>
