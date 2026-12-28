@@ -14,7 +14,7 @@ const Navbar: React.FC = () => {
         
         <div className="flex items-center">
            <span className="text-[9px] font-normal text-secondary px-3 py-1 bg-secondary/10 rounded-full border border-secondary/20 uppercase tracking-widest">
-             FLASH ENGINE v3.1
+             Gemini Transcribe
            </span>
         </div>
       </div>

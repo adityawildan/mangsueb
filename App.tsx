@@ -1,19 +1,21 @@
-import React, { useState, useCallback } from 'react';
-import { AppStatus, SubtitleSegment } from './types';
-import { generateTranscription, alignSubtitles } from './services/geminiService';
-import { convertToSRT } from './utils/srtConverter';
+import React, { useState, useCallback, useRef } from 'react';
+import { AppStatus, SubtitleSegment, TimedWord } from './types';
+import { generateTranscription, JobCache, Progress } from './services/geminiService';
+import { ErrorView, explainError, StudioError } from './services/errors';
+import { resyncSegments, tidySegments } from './utils/captions';
+import { applyReplacements, ReplacementTerm } from './utils/replacements';
+import { convertToSRT, parseSRT } from './utils/srtConverter';
 import FileUpload from './components/FileUpload';
 import TranscriptionDisplay from './components/TranscriptionDisplay';
 import Loader from './components/Loader';
 import LanguageSelector from './components/LanguageSelector';
-import TermReplacement, { ReplacementTerm } from './components/TermReplacement';
+import TermReplacement from './components/TermReplacement';
 import { FileIcon } from './components/Icon';
 import Navbar from './components/Navbar';
 import Hero from './components/Hero';
 import Background from './components/Background';
 
-// Only one engine in use — no picker needed, just call it directly.
-const ENGINE = 'gemini-2.5-flash';
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 const App: React.FC = () => {
   const [status, setStatus] = useState<AppStatus>(AppStatus.Idle);
@@ -21,94 +23,70 @@ const App: React.FC = () => {
   const [language, setLanguage] = useState<string>('Bahasa Indonesia');
   const [replacements, setReplacements] = useState<ReplacementTerm[]>([]);
   const [srtContent, setSrtContent] = useState<string>('');
-  const [errorMessage, setErrorMessage] = useState<string>('');
-  const [isResyncing, setIsResyncing] = useState(false);
-  const [loaderMessage, setLoaderMessage] = useState<string>('');
+  const [words, setWords] = useState<TimedWord[]>([]);
+  const [error, setError] = useState<ErrorView | null>(null);
+  const [notice, setNotice] = useState<string>('');
+  const [progress, setProgress] = useState<Progress>({ message: '', fraction: 0 });
+  const jobCache = useRef<JobCache>(new Map());
 
-  const handleFileChange = (selectedFile: File | null) => {
-    if (selectedFile) {
-      if (!selectedFile.name.toLowerCase().endsWith('.mp3')) {
-        setErrorMessage('Only .mp3 files are supported. Please convert your file to .mp3 format before uploading.');
-        setStatus(AppStatus.Error);
-        setFile(null);
-        return;
-      }
-      if (selectedFile.size > 50 * 1024 * 1024) { 
-        setErrorMessage('File size exceeds 50MB studio limit.');
-        setStatus(AppStatus.Error);
-        setFile(null);
-        return;
-      }
-      setFile(selectedFile);
-      setStatus(AppStatus.FileSelected);
-      setErrorMessage('');
-    }
+  const showError = (cause: unknown) => {
+    setError(explainError(cause));
+    setStatus(AppStatus.Error);
   };
 
-  const applyReplacements = (segments: SubtitleSegment[], terms: ReplacementTerm[]) => {
-    if (terms.length === 0) return segments;
-    return segments.map(segment => {
-        let text = segment.text;
-        terms.forEach(term => {
-            if (term.from.trim() && term.to.trim()) {
-                const escapedFrom = term.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                const regex = new RegExp(escapedFrom, 'gi');
-                text = text.replace(regex, term.to);
-            }
-        });
-        return { ...segment, text: text.replace(/[\r\n]+/g, ' ') };
-    });
+  const handleFileChange = (selectedFile: File | null) => {
+    if (!selectedFile) return;
+    jobCache.current = new Map();
+    if (!selectedFile.name.toLowerCase().endsWith('.mp3') || selectedFile.size > MAX_FILE_BYTES) {
+      setFile(null);
+      showError(new StudioError('invalid_file'));
+      return;
+    }
+    setFile(selectedFile);
+    setError(null);
+    setStatus(AppStatus.FileSelected);
   };
 
   const handleGenerate = useCallback(async () => {
     if (!file) return;
     setStatus(AppStatus.Processing);
-    setErrorMessage('');
-    setLoaderMessage('');
+    setError(null);
+    setNotice('');
+    setProgress({ message: '', fraction: 0 });
 
     try {
-      const transcriptionResult = await generateTranscription(file, language, ENGINE, setLoaderMessage);
-      if (transcriptionResult && transcriptionResult.length > 0) {
-        const processedSegments = applyReplacements(transcriptionResult, replacements);
-        const srt = convertToSRT(processedSegments);
-        setSrtContent(srt);
-        setStatus(AppStatus.Success);
-      } else {
-        throw new Error('Processing failed. Engine could not extract meaningful content.');
+      const result = await generateTranscription(file, language, jobCache.current, setProgress);
+      setWords(result.words);
+      setSrtContent(convertToSRT(applyReplacements(result.segments, replacements)));
+      if (result.partlyUnstyled) {
+        setNotice('Some lines could not be styled by the AI. Please check their capitalization and italics.');
       }
-    } catch (error: any) {
-      console.error(error);
-      let message = error instanceof Error ? error.message : 'Processing Interrupted.';
-      
-      if (message.toLowerCase().includes('429') || message.toLowerCase().includes('quota') || message.toLowerCase().includes('exhausted') || message.toLowerCase().includes('overloaded') || message.toLowerCase().includes('limit')) {
-          message = "STUDIO QUOTA EXHAUSTED: Google AI Studio rates are currently overloaded or have reached their limits. Please wait a few moments and try again.";
-      }
-      
-      setErrorMessage(message);
-      setStatus(AppStatus.Error);
+      setStatus(AppStatus.Success);
+    } catch (cause) {
+      console.error(cause);
+      showError(cause);
     }
   }, [file, language, replacements]);
 
-  const handleResync = useCallback(async (lines: string[]) => {
-    if (!file) return;
-    setIsResyncing(true);
-    try {
-        const newSegments = await alignSubtitles(file, lines, language, ENGINE);
-        if (newSegments && newSegments.length > 0) {
-            const newSrt = convertToSRT(newSegments);
-            setSrtContent(newSrt);
-        }
-    } catch (e) {
-        alert("Resync Error: " + (e instanceof Error ? e.message : "Internal system fault"));
-    } finally {
-        setIsResyncing(false);
-    }
-  }, [file, language]);
+  const handleResync = (segments: SubtitleSegment[]) => {
+    const { segments: aligned, matched } = resyncSegments(segments, words);
+    if (matched > 0) setSrtContent(convertToSRT(tidySegments(aligned)));
+    const total = segments.filter((s) => s.text.trim()).length;
+    setNotice(
+      matched === total
+        ? `Re-synced all ${total} lines to the audio.`
+        : `Re-synced ${matched} of ${total} lines. The others did not match the spoken words and kept their timing.`,
+    );
+  };
 
   const handleDownload = () => {
-    if (!srtContent) return;
+    const segments = tidySegments(parseSRT(srtContent));
+    if (segments.length === 0) {
+      setNotice('There are no valid subtitles to export.');
+      return;
+    }
     const BOM = "\uFEFF";
-    const blob = new Blob([BOM + srtContent], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([BOM + convertToSRT(segments)], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -123,14 +101,17 @@ const App: React.FC = () => {
   const handleReset = () => {
     setFile(null);
     setSrtContent('');
-    setErrorMessage('');
+    setWords([]);
+    setError(null);
+    setNotice('');
+    jobCache.current = new Map();
     setStatus(AppStatus.Idle);
   };
 
   const renderMainContent = () => {
     switch (status) {
       case AppStatus.Processing:
-        return <div className="mt-8"><Loader message={loaderMessage} /></div>;
+        return <div className="mt-8"><Loader message={progress.message} progress={progress.fraction} /></div>;
       case AppStatus.Success:
         return (
           <TranscriptionDisplay 
@@ -139,7 +120,7 @@ const App: React.FC = () => {
             onDownload={handleDownload}
             onReset={handleReset}
             onResync={handleResync}
-            isResyncing={isResyncing}
+            notice={notice}
           />
         );
       case AppStatus.Error:
@@ -148,13 +129,27 @@ const App: React.FC = () => {
             <div className="w-16 h-16 bg-red-500/10 text-red-500 rounded-full flex items-center justify-center mx-auto mb-6">
               <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
             </div>
-            <h3 className="text-2xl font-normal text-white mb-4">Studio Fault Detected</h3>
-            <p className="text-slate-400 mb-8 text-sm px-4">{errorMessage}</p>
-            
+            <h3 className="text-2xl font-normal text-white mb-4">{error?.title}</h3>
+            <p className="text-slate-400 mb-8 text-sm px-4">{error?.message}</p>
+            {error?.detail && (
+              <details className="text-left text-xs text-slate-500 mb-8 px-4">
+                <summary className="cursor-pointer">Technical details</summary>
+                <p className="mt-2 font-mono break-words">{error.detail}</p>
+              </details>
+            )}
+
             <div className="flex flex-col gap-3">
+                {file && (
+                  <button
+                    onClick={handleGenerate}
+                    className="w-full py-4 bg-secondary text-white font-normal rounded-2xl transition-all hover:brightness-110 uppercase tracking-widest text-[10px]"
+                  >
+                    Try Again
+                  </button>
+                )}
                 <button 
                   onClick={handleReset} 
-                  className="w-full py-4 bg-secondary text-white font-normal rounded-2xl transition-all hover:brightness-110 uppercase tracking-widest text-[10px]"
+                  className="w-full py-4 glass-card border-white/10 text-slate-300 font-normal rounded-2xl transition-all hover:text-white uppercase tracking-widest text-[10px]"
                 >
                   Discard & Start Over
                 </button>
@@ -218,7 +213,7 @@ const App: React.FC = () => {
           <div className="flex flex-col md:flex-row justify-between items-center space-y-4 md:space-y-0 text-slate-600 text-[10px] font-normal uppercase tracking-widest">
               <div className="flex items-center space-x-3">
                 <div className="w-1 h-1 rounded-full bg-secondary animate-pulse"></div>
-                <p>Engine: {ENGINE.toUpperCase()}</p>
+                <p>Engine: Gemini Transcribe</p>
               </div>
               <p>Mang Sueb-title &copy; 2024. Ada untuk anda.</p>
           </div>

@@ -1,207 +1,138 @@
-import { GoogleGenAI, Type } from '@google/genai';
-import type { SubtitleSegment } from '../types';
-import { getApiKey } from './apiKeyStore';
+import type { SubtitleSegment, TimedWord } from '../types';
+import { batchWords, breakLines, isCompleteCover, linesToSegments, mergeWords, tidySegments } from '../utils/captions';
+import { splitMp3 } from '../utils/mp3';
+import { StudioError } from './errors';
 
-const fileToBase64 = async (file: File): Promise<{ base64: string; type: string; name: string }> => {
-  const base64EncodedData = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result.split(',')[1]);
-      } else {
-        reject(new Error('Failed to read file as Base64 string.'));
-      }
-    };
-    reader.onerror = (error) => reject(error);
-    reader.readAsDataURL(file);
-  });
+const MAX_ATTEMPTS = 4;
+const PARALLEL_REQUESTS = 3;
+const RETRYABLE = new Set(['quota', 'busy', 'network', 'truncated']);
 
-  let mimeType = file.type;
-  if (!mimeType) {
-    const extension = file.name.split('.').pop()?.toLowerCase();
-    switch (extension) {
-      case 'mp3': mimeType = 'audio/mp3'; break;
-      default: mimeType = 'application/octet-stream';
+export interface Progress {
+  message: string;
+  /** 0 to 1. */
+  fraction: number;
+}
+
+export interface TranscriptionResult {
+  segments: SubtitleSegment[];
+  words: TimedWord[];
+  /** True when some lines were broken automatically instead of styled by the AI. */
+  partlyUnstyled: boolean;
+}
+
+/** Finished parts of a job, kept so that trying again resumes instead of restarting. */
+export type JobCache = Map<string, unknown>;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const postOnce = async (url: string, body: BodyInit, contentType: string): Promise<any> => {
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'POST', headers: { 'content-type': contentType }, body });
+  } catch {
+    throw new StudioError('network');
+  }
+  const data = await response.json().catch(() => null);
+  if (response.ok && data) return data;
+  if (data?.error?.code && typeof data.error.code === 'string') {
+    const { code, message, retryAfterMs } = data.error;
+    // The hosting platform reports its own failures with codes unknown to this app.
+    throw new StudioError(response.status >= 500 && /^\d+$|FUNCTION/.test(code) ? 'busy' : code, message, retryAfterMs);
+  }
+  if (response.status === 413) throw new StudioError('too_large');
+  throw new StudioError(response.status >= 502 ? 'busy' : 'unknown', `Server answered HTTP ${response.status}.`);
+};
+
+const post = async (url: string, body: BodyInit, contentType: string): Promise<any> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await postOnce(url, body, contentType);
+    } catch (error) {
+      if (!(error instanceof StudioError) || !RETRYABLE.has(error.code) || attempt >= MAX_ATTEMPTS) throw error;
+      const backoff = 2000 * 2 ** (attempt - 1) + Math.random() * 1000;
+      await wait(Math.min(60_000, Math.max(backoff, error.retryAfterMs ?? 0)));
     }
   }
-
-  return { base64: base64EncodedData, type: mimeType, name: file.name };
 };
 
-const subtitleSchema = {
-  type: Type.ARRAY,
-  items: {
-    type: Type.OBJECT,
-    properties: {
-      start: {
-        type: Type.STRING,
-        description: 'The start timestamp of the subtitle segment in HH:MM:SS,ms format.',
-      },
-      end: {
-        type: Type.STRING,
-        description: 'The end timestamp of the subtitle segment in HH:MM:SS,ms format.',
-      },
-      text: {
-        type: Type.STRING,
-        description: 'The transcribed text. ABSOLUTE LIMIT: 12 words per segment. Split longer sentences into multiple segments.',
-      },
-    },
-    required: ['start', 'end', 'text'],
-  },
-};
-
-const modelMap: Record<string, string> = {
-  'gemini-2.5-flash': 'gemini-2.5-flash',
-  'gemini-3.1-flash-lite': 'gemini-3.1-flash-lite',
-  'gemini-3.5-flash': 'gemini-3.5-flash',
-  'gemini-3.1-pro-preview': 'gemini-3.1-pro-preview',
-};
-
-const handleGeminiError = (error: any): never => {
-  const errorString = JSON.stringify(error) || '';
-  const errorMessage = error.message || '';
-  const combinedMessage = `${errorMessage} ${errorString}`.toLowerCase();
-
-  console.error('Gemini API error details:', error);
-
-  if (combinedMessage.includes('api key not valid') || combinedMessage.includes('api_key_invalid')) {
-    throw new Error(
-      'INVALID API KEY: The Gemini API key you entered was rejected. Double-check it was copied correctly from Google AI Studio (Get API key), then try again.'
-    );
-  }
-
-  if (combinedMessage.includes('denied access') || combinedMessage.includes('permission_denied') || combinedMessage.includes('403')) {
-    throw new Error(
-      "ACCESS DENIED (403): Your Google Cloud project tied to this API key doesn't have access to the Gemini API, or has billing/policy issues.\n\n" +
-      'RECOVERY:\n' +
-      "1. Go to https://aistudio.google.com/\n" +
-      "2. Tap 'Get API key' > 'Create API key in a new project'\n" +
-      '3. Paste the new key into this app\n' +
-      "4. Retry with 'Stable Flash (gemini-2.5-flash)'"
-    );
-  }
-
-  if (combinedMessage.includes('rate_limit') || combinedMessage.includes('quota') || combinedMessage.includes('exhausted') || combinedMessage.includes('overloaded') || combinedMessage.includes('429')) {
-    throw new Error(
-      'QUOTA EXHAUSTED: Your Gemini API key has hit its rate limit or quota. Switch to "Stable Flash (gemini-2.5-flash)" for higher limits, or wait a bit and retry.'
-    );
-  }
-
-  throw error;
-};
-
-const buildSystemInstruction = (language: string): string => {
-  const isIndo = language === 'Bahasa Indonesia';
-  const targetLanguage = isIndo ? 'Bahasa Indonesia' : 'English';
-
-  const grammarRules = isIndo
-    ? `- **Connector Words Rule:** NEVER end a line with a preposition or conjunction (e.g., 'dan', 'atau', 'di', 'ke', 'untuk', 'tetapi', 'karena', 'yang').
-- **Word Choice Rule:** ALWAYS use "nggak" instead of "enggak" for the word "no/not".`
-    : `- **Connector Words Rule:** Avoid ending lines with small prepositions or conjunctions (e.g., 'and', 'but', 'for', 'the', 'a', 'to').`;
-
-  const contextRules = isIndo
-    ? `    -   **Language:** Transcribe everything into Bahasa Indonesia.
-    -   **Capitalization:** The following words MUST ALWAYS be capitalized: "Pembeli", "Seller", "Buyer", "Penjual", "Affiliate".
-    -   **Italicization:** Use HTML italic tags (<i>...</i>) for foreign words (mostly English) that are not common loanwords in Bahasa Indonesia.
-    -   **EXCEPTIONS (DO NOT ITALICIZE):** "Shopee", "Shopee Ads", "Seller Centre", "Flash Sale", "Town Hall", "Affiliate Marketing Solution", "Affiliate Marketplace", "Livestream", "Voucher", "omzet" and any acronyms.`
-    : `    -   **Language:** Transcribe everything into English.
-    -   **Capitalization:** Capitalize "Shopee", "Seller", "Buyer", "Affiliate", "Seller Centre" appropriately.`;
-
-  return `You are a professional audio transcriptionist. Transcribe the audio from the provided file into timed subtitle segments in ${targetLanguage}.
-
-**CRITICAL RULES:**
-1. **ACCURACY:** Exact representation of speech. Timestamps must be perfectly synchronized.
-2. **STRICT LINE LENGTH:** Each segment MUST NOT exceed 12 words. If a sentence is longer, split it into multiple segments with precise timestamps. Ideal length: 7-9 words.
-${grammarRules}
-3. **FORMATTING:**
-${contextRules}
-
-**TEMPORAL PRECISION & FORMATTING:**
-- DO NOT let timestamps drift or shift.
-- Ensure that the start of a segment matches the exact millisecond the first word is spoken.
-- Use the audio's internal timeline strictly.
-- **CRITICAL**: Use the exact format 'HH:MM:SS,ms' (Hours:Minutes:Seconds,Milliseconds).
-- **NEVER MIX UP MINUTES AND SECONDS**. For example, 12 seconds is '00:00:12,000', NOT '00:12:00' (which is 12 minutes). 1 minute 5 seconds is '00:01:05,000'. Double-check every single timestamp to ensure seconds are placed in the seconds column and minutes in the minutes column.`;
-};
-
-const getClient = (): GoogleGenAI => {
-  const apiKey = getApiKey();
-  if (!apiKey) {
-    throw new Error('CONFIG ERROR: VITE_GEMINI_API_KEY is not set for this deployment. Contact whoever manages this app.');
-  }
-  return new GoogleGenAI({ apiKey });
+/** Runs `task` over every item, a few at a time, and stops at the first failure. */
+const mapParallel = async <T, R>(items: T[], task: (item: T, index: number) => Promise<R>): Promise<R[]> => {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (next < items.length && !failed) {
+      const index = next++;
+      try {
+        results[index] = await task(items[index], index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_REQUESTS, items.length) }, worker));
+  return results;
 };
 
 export const generateTranscription = async (
   file: File,
   language: string,
-  engineChoice: string = 'gemini-2.5-flash',
-  onProgress?: (status: string) => void
-): Promise<SubtitleSegment[]> => {
-  try {
-    if (onProgress) onProgress('Mang Sueb mempersiapkan berkas MP3...');
-    const base64File = await fileToBase64(file);
-    if (onProgress) onProgress('Mang Sueb menuangkan konsentrasi...');
+  cache: JobCache,
+  onProgress: (progress: Progress) => void,
+): Promise<TranscriptionResult> => {
+  const cached = async <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    const fullKey = `${language}:${key}`;
+    if (!cache.has(fullKey)) cache.set(fullKey, await run());
+    return cache.get(fullKey) as T;
+  };
 
-    const ai = getClient();
-    const model = modelMap[engineChoice] || 'gemini-2.5-flash';
+  onProgress({ message: 'Mang Sueb mempersiapkan berkas MP3...', fraction: 0.02 });
+  const chunks = splitMp3(new Uint8Array(await file.arrayBuffer()));
+  if (chunks.length === 0) throw new StudioError('invalid_file', 'No MP3 audio was found in this file.');
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: {
-        parts: [
-          { inlineData: { mimeType: base64File.type, data: base64File.base64 } },
-        ],
-      },
-      config: {
-        systemInstruction: buildSystemInstruction(language),
-        responseMimeType: 'application/json',
-        responseSchema: subtitleSchema,
-      },
+  // Listening is the slower stage, so it gets most of the progress bar.
+  let heard = 0;
+  const reportHeard = () =>
+    onProgress({ message: `Mendengarkan audio: ${heard}/${chunks.length} bagian`, fraction: 0.05 + 0.65 * (heard / chunks.length) });
+  reportHeard();
+  const transcripts = await mapParallel(chunks, async (chunk, i) => {
+    const words = await cached(`audio:${i}`, async (): Promise<TimedWord[]> => {
+      const url = `/api/transcribe?language=${encodeURIComponent(language)}`;
+      return (await post(url, chunk.bytes as BodyInit, 'application/octet-stream')).words;
     });
+    heard++;
+    reportHeard();
+    return { words, startMs: chunk.startMs, endMs: chunk.endMs };
+  });
 
-    const jsonText = response.text || '[]';
-    return JSON.parse(jsonText.trim()) as SubtitleSegment[];
-  } catch (error: any) {
-    return handleGeminiError(error);
-  }
-};
+  const words = mergeWords(transcripts);
+  if (words.length === 0) throw new StudioError('empty');
 
-export const alignSubtitles = async (
-  file: File,
-  lines: string[],
-  language: string,
-  engineChoice: string = 'gemini-2.5-flash'
-): Promise<SubtitleSegment[]> => {
-  try {
-    const base64File = await fileToBase64(file);
-    const ai = getClient();
-    const model = modelMap[engineChoice] || 'gemini-2.5-flash';
-
-    const systemInstruction = `You are an expert subtitle synchronizer. Align the following text blocks to the provided audio precisely.
-
-**CRITICAL:** Output exactly one segment for each input text block. Do not change the text.`;
-
-    const prompt = `Input Text Blocks: ${JSON.stringify(lines)}`;
-
-    const response = await ai.models.generateContent({
-      model,
-      contents: {
-        parts: [
-          { text: prompt },
-          { inlineData: { mimeType: base64File.type, data: base64File.base64 } },
-        ],
-      },
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: subtitleSchema,
-      },
+  const batches = batchWords(words);
+  let written = 0;
+  let partlyUnstyled = false;
+  const reportWritten = () =>
+    onProgress({ message: `Merapikan subtitle: ${written}/${batches.length} bagian`, fraction: 0.7 + 0.3 * (written / batches.length) });
+  reportWritten();
+  const segments = await mapParallel(batches, async (batch, i) => {
+    let lines = await cached(`captions:${i}`, async () => {
+      const body = JSON.stringify({ words: batch.map((w) => w.text), language });
+      // The model occasionally miscounts words, so give it a second try.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const answer = (await post('/api/captions', body, 'application/json')).lines;
+        if (isCompleteCover(answer, batch.length)) return answer;
+      }
+      return null;
     });
+    if (!lines) {
+      partlyUnstyled = true;
+      lines = breakLines(batch);
+    }
+    written++;
+    reportWritten();
+    return linesToSegments(lines, batch);
+  });
 
-    const jsonText = response.text || '[]';
-    return JSON.parse(jsonText.trim()) as SubtitleSegment[];
-  } catch (error: any) {
-    return handleGeminiError(error);
-  }
+  return { segments: tidySegments(segments.flat()), words, partlyUnstyled };
 };

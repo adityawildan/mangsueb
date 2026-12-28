@@ -3,15 +3,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import { SubtitleSegment } from '../types';
 import { parseSRT, convertToSRT, normalizeTimestamp, timecodeToMs, msToTimecode } from '../utils/srtConverter';
 import { ReplaceIcon, PlusIcon, TrashIcon, ScissorsIcon } from './Icon';
-import TermReplacement, { ReplacementTerm } from './TermReplacement';
+import TermReplacement from './TermReplacement';
+import { applyReplacements, ReplacementTerm } from '../utils/replacements';
+import { countWords, MAX_WORDS_PER_LINE, splitText } from '../utils/captions';
 
 interface TranscriptionDisplayProps {
   srtContent: string;
   onSrtContentChange: (newContent: string) => void;
   onDownload: () => void;
   onReset: () => void;
-  onResync: (lines: string[]) => void;
-  isResyncing: boolean;
+  onResync: (segments: SubtitleSegment[]) => void;
+  notice: string;
 }
 
 const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({ 
@@ -20,7 +22,7 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
     onDownload, 
     onReset,
     onResync,
-    isResyncing
+    notice
 }) => {
   const [mode, setMode] = useState<'visual' | 'raw'>('visual');
   const [segments, setSegments] = useState<SubtitleSegment[]>([]);
@@ -60,29 +62,20 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
 
   const handleTimeBlur = (index: number, field: 'start' | 'end') => {
     const newSegments = [...segments];
-    newSegments[index][field] = normalizeTimestamp(newSegments[index][field]);
+    newSegments[index] = { ...newSegments[index], [field]: normalizeTimestamp(newSegments[index][field]) };
     updateSegmentsAndSrt(newSegments);
   };
 
-  const addNewSegment = (atIndex?: number) => {
+  const addNewSegment = (index: number) => {
+    const startMs = timecodeToMs(segments[index].end);
+    const next = segments[index + 1];
+    const endMs = next ? Math.min(startMs + 1000, timecodeToMs(next.start)) : startMs + 1000;
     const newSegment: SubtitleSegment = {
-      start: atIndex !== undefined && segments[atIndex] ? segments[atIndex].end : '00:00:00,000',
-      end: atIndex !== undefined && segments[atIndex] ? segments[atIndex].end : '00:00:01,000',
+      start: msToTimecode(startMs),
+      end: msToTimecode(Math.max(startMs, endMs)),
       text: ''
     };
-    let newSegments;
-    if (atIndex !== undefined) {
-      newSegments = [...segments.slice(0, atIndex + 1), newSegment, ...segments.slice(atIndex + 1)];
-    } else {
-      newSegments = [...segments, newSegment];
-    }
-    updateSegmentsAndSrt(newSegments);
-  };
-
-  const handleResyncClick = () => {
-    const lines = segments.map(s => s.text).filter(t => t.trim() !== '');
-    if (lines.length === 0) return;
-    onResync(lines);
+    updateSegmentsAndSrt([...segments.slice(0, index + 1), newSegment, ...segments.slice(index + 1)]);
   };
 
   const removeSegment = (index: number) => {
@@ -92,12 +85,8 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
 
   const splitSegment = (index: number) => {
     const segment = segments[index];
-    const words = segment.text.trim().split(/\s+/);
-    if (words.length <= 1) return;
-
-    const mid = Math.ceil(words.length / 2);
-    const text1 = words.slice(0, mid).join(' ');
-    const text2 = words.slice(mid).join(' ');
+    if (countWords(segment.text) <= 1) return;
+    const [text1, text2] = splitText(segment.text);
 
     const startMs = timecodeToMs(segment.start);
     const endMs = timecodeToMs(segment.end);
@@ -106,7 +95,7 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
     const newSegments = [...segments];
     newSegments[index] = { ...segment, text: text1, end: msToTimecode(midMs) };
     newSegments.splice(index + 1, 0, { 
-        start: msToTimecode(midMs + 1), 
+        start: msToTimecode(midMs), 
         end: segment.end, 
         text: text2 
     });
@@ -116,18 +105,7 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
 
   const applyBatchReplacements = () => {
     if (postReplacements.length === 0) return;
-    const newSegments = segments.map(segment => {
-        let text = segment.text;
-        postReplacements.forEach(term => {
-            if (term.from.trim() && term.to.trim()) {
-                const escapedFrom = term.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                const regex = new RegExp(escapedFrom, 'gi');
-                text = text.replace(regex, term.to);
-            }
-        });
-        return { ...segment, text: text.replace(/[\r\n]+/g, ' ') };
-    });
-    updateSegmentsAndSrt(newSegments);
+    updateSegmentsAndSrt(applyReplacements(segments, postReplacements));
     setShowReplaceTool(false);
     setPostReplacements([]);
   };
@@ -159,6 +137,10 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
             </div>
         </div>
       
+      {notice && (
+        <p role="status" className="w-full glass-card rounded-xl border-white/10 px-5 py-3 mb-4 text-xs text-slate-300">{notice}</p>
+      )}
+
       {mode === 'visual' ? (
         <>
             <div className="w-full flex justify-end items-center gap-2 mb-4">
@@ -172,11 +154,10 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
                     Global Patch
                 </button>
                 <button
-                    onClick={handleResyncClick}
-                    disabled={isResyncing}
+                    onClick={() => onResync(segments)}
                     className="text-[10px] font-normal flex items-center px-4 py-2 bg-secondary text-white rounded-lg hover:brightness-110 active:scale-95 transition-all shadow-lg shadow-secondary/10"
                 >
-                    {isResyncing ? 'Re-Syncing...' : 'AI Re-Sync Sequence'}
+                    Re-Sync Timing
                 </button>
             </div>
 
@@ -189,7 +170,7 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
                 </div>
             )}
 
-            <div className={`w-full h-[520px] overflow-y-auto pr-2 space-y-4 mb-6 transition-opacity duration-500 ${isResyncing ? 'opacity-20 pointer-events-none' : ''}`}>
+            <div className="w-full h-[520px] overflow-y-auto pr-2 space-y-4 mb-6">
                 {segments.map((segment, idx) => (
                     <div key={idx} className="group/container relative flex flex-row items-stretch w-full animate-in fade-in slide-in-from-left-2 duration-300" style={{ animationDelay: `${idx * 20}ms` }}>
                         {/* Gutter Icon - Simplified to remove sequence numbers */}
@@ -227,22 +208,22 @@ const TranscriptionDisplay: React.FC<TranscriptionDisplayProps> = ({
                                     }}
                                     onChange={(e) => handleSegmentChange(idx, 'text', e.target.value)}
                                     className={`w-full bg-transparent font-normal focus:outline-none resize-none text-[16px] p-1 leading-relaxed overflow-hidden whitespace-nowrap placeholder:text-slate-800 transition-colors ${
-                                        segment.text.trim().split(/\s+/).filter(Boolean).length > 12 ? 'text-red-400' : 'text-white/95'
+                                        countWords(segment.text) > MAX_WORDS_PER_LINE ? 'text-red-400' : 'text-white/95'
                                     }`}
                                     rows={1}
                                     spellCheck={false}
                                     placeholder="Transcription content..."
                                 />
-                                {segment.text.trim().split(/\s+/).filter(Boolean).length > 12 && (
+                                {countWords(segment.text) > MAX_WORDS_PER_LINE && (
                                     <div className="absolute -top-4 right-0 text-[8px] font-bold text-red-500 uppercase tracking-tighter bg-red-500/10 px-1.5 py-0.5 rounded border border-red-500/20">
-                                        {segment.text.trim().split(/\s+/).filter(Boolean).length} WORDS • TOO LONG
+                                        {countWords(segment.text)} WORDS • TOO LONG
                                     </div>
                                 )}
                             </div>
 
                             {/* Actions Column */}
                             <div className="flex gap-2 opacity-0 group-hover/container:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-                                {segment.text.trim().split(/\s+/).filter(Boolean).length > 12 && (
+                                {countWords(segment.text) > MAX_WORDS_PER_LINE && (
                                     <button 
                                         onClick={() => splitSegment(idx)} 
                                         title="Split segment" 
