@@ -51,5 +51,8 @@ without a code change.
 - Only `.mp3` files up to 50 MB are supported (see `App.tsx`).
 - Entering the passcode signs a browser in for 30 days. To sign everyone out,
   change `APP_PASSCODE` and redeploy; do this when someone leaves the team.
+- Capitals, spaces and quotes in the passcode are ignored. If a correct-looking
+  passcode is refused, the Vercel function log shows how many characters were
+  entered and expected.
 - The passcode is shared, so the app cannot tell who used it. Set a budget alert
   in Google Cloud as a safety net.

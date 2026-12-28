@@ -22,6 +22,7 @@ const errorCode = async (response: Response) => (await response.json()).error.co
 beforeEach(async () => {
   vi.stubGlobal('fetch', fetchMock);
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   cookie = (await signIn(env.APP_PASSCODE)).headers.get('set-cookie')!.split(';')[0];
 });
 afterEach(() => {
@@ -101,6 +102,19 @@ describe('passcode', () => {
     for (const flag of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Max-Age=2592000']) expect(header).toContain(flag);
     expect(header).not.toContain('kuda');
     expect((await check(`other=1; ${header.split(';')[0]}`)).status).toBe(200);
+  });
+
+  it.each([
+    ['capitals and extra spaces', env.APP_PASSCODE, ' Kuda  Biru lompat PAGAR '],
+    ['quotes saved with the value', `"${env.APP_PASSCODE}"`, env.APP_PASSCODE],
+    ['a typographic dash', 'kuda-biru-lompat', 'kuda\u2013biru\u2014lompat'],
+    ['invisible characters', env.APP_PASSCODE, `\u200B${env.APP_PASSCODE}\uFEFF`],
+  ])('forgives %s', async (_, saved, typed) => {
+    expect((await signIn(typed, { ...env, APP_PASSCODE: saved })).status).toBe(200);
+  });
+
+  it('does not accept a passcode made only of ignored characters', async () => {
+    expect(await errorCode(await signIn('', { ...env, APP_PASSCODE: '"" "" "" "" ""' }))).toBe('passcode_config');
   });
 
   it('rejects a wrong passcode', async () => {
