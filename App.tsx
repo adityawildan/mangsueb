@@ -67,7 +67,7 @@ const App: React.FC = () => {
       setWords(result.words);
       setSrtContent(convertToSRT(applyReplacements(result.segments, replacements)));
       if (result.partlyUnstyled) {
-        setNotice('Some lines could not be styled by the AI. Please check their capitalization and italics.');
+        setNotice('The AI could not polish some lines. Please check their punctuation and line breaks.');
       }
       setStatus(AppStatus.Success);
     } catch (cause) {

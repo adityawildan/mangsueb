@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { TimedWord } from '../types';
 import {
-  batchWords, breakLines, countWords, isCompleteCover, linesToSegments, mergeWords, resyncSegments, splitText, tidySegments,
+  batchWords, breakLines, countWords, linesToSegments, locateLines, mergeWords, resyncSegments, splitText, tidySegments,
 } from '../utils/captions';
+import { applyHouseStyle } from '../utils/style';
 import { applyReplacements } from '../utils/replacements';
 
 const speak = (text: string, startMs = 0): TimedWord[] =>
   text.split(' ').map((word, i) => ({ text: word, startMs: startMs + i * 500, endMs: startMs + i * 500 + 400 }));
+/** Every word is covered once, in order. */
+const covers = (lines: { first: number; last: number }[], count: number) =>
+  lines.every((l, i) => l.first === (i ? lines[i - 1].last + 1 : 0) && l.last >= l.first) && lines[lines.length - 1].last === count - 1;
 const seg = (start: string, end: string, text: string) => ({ start: `00:00:${start},000`, end: `00:00:${end},000`, text });
 
 describe('mergeWords', () => {
@@ -28,24 +32,14 @@ describe('line breaking', () => {
   it('covers all words, stays short, and avoids ending on a connector', () => {
     const words = speak('satu dua tiga empat lima enam tujuh delapan dan sembilan sepuluh sebelas dua belas. tiga belas');
     const lines = breakLines(words);
-    expect(isCompleteCover(lines, words.length)).toBe(true);
+    expect(covers(lines, words.length)).toBe(true);
     expect(lines.every((l) => countWords(l.text) <= 12)).toBe(true);
     expect(lines[0].text.endsWith('dan')).toBe(false);
   });
 
   it('terminates when every word is a connector', () => {
     const words = speak(Array(40).fill('dan').join(' '));
-    expect(isCompleteCover(breakLines(words), 40)).toBe(true);
-  });
-
-  it('rejects answers with gaps, overlaps, missing words or empty text', () => {
-    const line = (first: number, last: number, text = 'x') => ({ first, last, text });
-    expect(isCompleteCover([line(0, 2), line(3, 4)], 5)).toBe(true);
-    expect(isCompleteCover([line(0, 1), line(3, 4)], 5)).toBe(false);
-    expect(isCompleteCover([line(0, 2), line(2, 4)], 5)).toBe(false);
-    expect(isCompleteCover([line(0, 3)], 5)).toBe(false);
-    expect(isCompleteCover([line(0, 4, ' ')], 5)).toBe(false);
-    expect(isCompleteCover(null, 5)).toBe(false);
+    expect(covers(breakLines(words), 40)).toBe(true);
   });
 
   it('splits lines longer than 12 words', () => {
@@ -63,8 +57,55 @@ describe('line breaking', () => {
     const words = speak(Array.from({ length: 777 }, (_, i) => `${i}`).join(' '));
     const batches = batchWords(words);
     expect(batches.flat()).toEqual(words);
-    expect(Math.max(...batches.map((b) => b.length))).toBeLessThanOrEqual(250);
+    expect(Math.max(...batches.map((b) => b.length))).toBeLessThanOrEqual(150);
   });
+});
+
+describe('locateLines', () => {
+  const words = speak('jadi para seller enggak cuma fokus ke traffic tapi juga engagement');
+  const right = [
+    { first: 0, last: 7, text: 'Jadi, para Seller nggak cuma fokus ke traffic,' },
+    { first: 8, last: 10, text: 'tapi juga engagement.' },
+  ];
+
+  it('places lines by their text even when every index is wrong', () => {
+    const miscounted = right.map((line) => ({ ...line, first: line.first + 1, last: line.last - 2 }));
+    expect(locateLines(miscounted, words)).toEqual(right);
+  });
+
+  it('places translated lines by index and tolerates small slips', () => {
+    const translated = [{ first: 0, last: 6, text: 'So Sellers should look past clicks' }, { first: 8, last: 10, text: 'and build a community.' }];
+    expect(locateLines(translated, words)).toEqual([{ ...translated[0], last: 7 }, translated[1]]);
+  });
+
+  it('rejects answers that do not represent the speech', () => {
+    expect(locateLines(null, words)).toBeNull();
+    expect(locateLines([], words)).toBeNull();
+    expect(locateLines([{ first: 0, last: 3, text: 'Jadi, para Seller nggak' }], words)).toBeNull();
+    expect(locateLines([{ first: 5, last: 9, text: 'x' }, { first: 2, last: 10, text: 'y' }], words)).toBeNull();
+  });
+});
+
+describe('applyHouseStyle', () => {
+  const style = (text: string, foreign: string[] = [], language = 'Bahasa Indonesia') =>
+    applyHouseStyle([{ first: 0, last: 20, text }], foreign, language)[0].text;
+
+  it('enforces spelling and capitals', () =>
+    expect(style('Enggak semua seller dan pembeli shopee buka seller center')).toBe('Nggak semua Seller dan Pembeli Shopee buka Seller Centre'));
+  it('italicizes foreign words, keeping punctuation and affixes outside', () =>
+    expect(style('engagement, di-checkout live-nya content creator', ['Engagement', 'checkout', 'live', 'content creator']))
+      .toBe('<i>engagement</i>, di-<i>checkout live</i>-nya <i>content creator</i>'));
+  it('joins neighbouring italics', () => expect(style('follow up', ['follow', 'up'])).toBe('<i>follow up</i>'));
+  it('never italicizes protected terms or acronyms', () =>
+    expect(style('<i>Shopee</i> voucher flash sale GMV sale', ['voucher', 'flash sale', 'sale', 'gmv', 'shopee']))
+      .toBe('Shopee voucher Flash Sale GMV <i>sale</i>'));
+  it('does not touch Indonesian words inside a foreign phrase', () =>
+    expect(style('main idea dari main bola', ['main idea'])).toBe('<i>main idea</i> dari main bola'));
+  it('uses no italics in English', () => expect(style('the <i>seller</i> live', ['live'], 'English')).toBe('the Seller live'));
+
+  it('moves trailing connectors, with their timing, to the next line', () =>
+    expect(applyHouseStyle([{ first: 0, last: 3, text: 'kita bahas ini dan' }, { first: 4, last: 5, text: 'itu juga' }], [], 'Bahasa Indonesia'))
+      .toEqual([{ first: 0, last: 2, text: 'kita bahas ini' }, { first: 3, last: 5, text: 'dan itu juga' }]));
 });
 
 describe('tidySegments', () => {

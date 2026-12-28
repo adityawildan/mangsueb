@@ -116,11 +116,18 @@ export const transcribeAudio = async (audio: Uint8Array, language: string, env: 
     .filter((w: TimedWord) => w.text);
 };
 
+interface Captions {
+  lines: CaptionLine[];
+  foreignTerms: string[];
+}
+
 const captionInstruction = (language: string): string => {
   const shared = `You turn a numbered word-by-word transcript into subtitle lines.
 
 INPUT: every spoken word, written as index:word.
-OUTPUT: a JSON array of lines. "first" and "last" are the indexes of the first and last word the line covers; "text" is the subtitle for exactly those words.
+OUTPUT: a JSON object.
+- "foreignTerms": see the last rule. Work this out first.
+- "lines": the subtitle lines. "first" and "last" are the indexes of the first and last word the line covers; "text" is the subtitle for exactly those words, without the numbers and without HTML tags.
 
 RULES:
 1. Cover every index once and in order. Each line's "first" is the previous line's "last" + 1.
@@ -132,17 +139,25 @@ RULES:
     ? `${shared}
 5. Write in English, translating where the speech is in another language.
 6. Avoid ending a line with a small preposition or conjunction ("and", "but", "for", "the", "a", "to").
-7. Capitalize "Shopee", "Seller", "Buyer", "Affiliate" and "Seller Centre".`
+7. Capitalize "Shopee", "Seller", "Buyer", "Affiliate" and "Seller Centre".
+8. "foreignTerms" is an empty array.`
     : `${shared}
 5. Write in Bahasa Indonesia following EYD.
 6. NEVER end a line with a preposition or conjunction ("dan", "atau", "di", "ke", "untuk", "tetapi", "karena", "yang").
 7. ALWAYS write "nggak", never "enggak".
 8. ALWAYS capitalize "Pembeli", "Seller", "Buyer", "Penjual" and "Affiliate".
-9. Put foreign (mostly English) words that are not common loanwords in <i>...</i>.
-10. NEVER italicize "Shopee", "Shopee Ads", "Seller Centre", "Flash Sale", "Town Hall", "Affiliate Marketing Solution", "Affiliate Marketplace", "Livestream", "Voucher", "omzet" or any acronym.`;
+9. "foreignTerms" lists EVERY foreign (mostly English) word or phrase spoken in the transcript, because these are printed in italics. Check each word in turn and do not leave any out.
+   - Include English words mixed into Indonesian sentences, for example: engagement, checkout, campaign, content creator, follow up, best seller, insight, traffic, update.
+   - For a word with an Indonesian prefix or suffix, list only the foreign part: "di-checkout" gives "checkout".
+   - Leave out standard Indonesian words and common loanwords found in KBBI, for example: produk, promosi, video, diskon, aplikasi, target, strategi, toko, online.
+   - Leave out names of people and brands, acronyms, and: Shopee, Shopee Ads, Seller Centre, Flash Sale, Town Hall, Affiliate Marketing Solution, Affiliate Marketplace, Livestream, Voucher, omzet.
+
+EXAMPLE
+Input: 0:jadi 1:para 2:seller 3:enggak 4:cuma 5:fokus 6:ke 7:traffic 8:tapi 9:juga 10:engagement 11:dan 12:content 13:creator
+Output: {"foreignTerms":["traffic","engagement","content creator"],"lines":[{"first":0,"last":7,"text":"Jadi, para Seller nggak cuma fokus ke traffic,"},{"first":8,"last":13,"text":"tapi juga engagement dan content creator."}]}`;
 };
 
-export const writeCaptions = async (words: string[], language: string, env: Env): Promise<CaptionLine[]> => {
+export const writeCaptions = async (words: string[], language: string, env: Env): Promise<Captions> => {
   const data = await callGemini(env, env.GEMINI_TEXT_MODEL || DEFAULT_TEXT_MODEL, {
     systemInstruction: { parts: [{ text: captionInstruction(language) }] },
     contents: [{ role: 'user', parts: [{ text: words.map((word, i) => `${i}:${word}`).join(' ') }] }],
@@ -150,12 +165,20 @@ export const writeCaptions = async (words: string[], language: string, env: Env)
       thinkingConfig: { thinkingLevel: 'LOW' },
       responseMimeType: 'application/json',
       responseSchema: {
-        type: 'ARRAY',
-        items: {
-          type: 'OBJECT',
-          properties: { first: { type: 'INTEGER' }, last: { type: 'INTEGER' }, text: { type: 'STRING' } },
-          required: ['first', 'last', 'text'],
+        type: 'OBJECT',
+        properties: {
+          foreignTerms: { type: 'ARRAY', items: { type: 'STRING' } },
+          lines: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: { first: { type: 'INTEGER' }, last: { type: 'INTEGER' }, text: { type: 'STRING' } },
+              required: ['first', 'last', 'text'],
+            },
+          },
         },
+        required: ['foreignTerms', 'lines'],
+        propertyOrdering: ['foreignTerms', 'lines'],
       },
     },
   });
@@ -165,7 +188,11 @@ export const writeCaptions = async (words: string[], language: string, env: Env)
     .map((part: any) => part?.text ?? '')
     .join('');
   try {
-    return JSON.parse(text);
+    const answer = JSON.parse(text);
+    return {
+      lines: Array.isArray(answer?.lines) ? answer.lines : [],
+      foreignTerms: Array.isArray(answer?.foreignTerms) ? answer.foreignTerms.filter((t: unknown) => typeof t === 'string') : [],
+    };
   } catch {
     throw new ApiError('unknown', 'Gemini returned subtitle lines in an unreadable format.');
   }
@@ -195,5 +222,5 @@ export const handleCaptions = (request: Request, env: Env): Promise<Response> =>
     if (!Array.isArray(words) || words.length === 0 || words.length > MAX_WORDS || !words.every((w) => typeof w === 'string' && w.length <= 100)) {
       throw new ApiError('bad_request', 'Invalid word list.', 400);
     }
-    return json({ lines: await writeCaptions(words, readLanguage(body.language), env) });
+    return json(await writeCaptions(words, readLanguage(body.language), env));
   });

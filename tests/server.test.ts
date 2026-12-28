@@ -75,9 +75,9 @@ describe('handleCaptions', () => {
 
   it('returns the lines', async () => {
     const lines = [{ first: 0, last: 1, text: 'Halo semua.' }];
-    fetchMock.mockResolvedValueOnce(google(200, { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(lines) }] } }] }));
+    fetchMock.mockResolvedValueOnce(google(200, { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ lines, foreignTerms: ['live', 7] }) }] } }] }));
     const response = await handleCaptions(request({ words: ['halo', 'semua'], language: 'Bahasa Indonesia' }), env);
-    expect(await response.json()).toEqual({ lines });
+    expect(await response.json()).toEqual({ lines, foreignTerms: ['live'] });
   });
 
   it('rejects malformed input', async () => {

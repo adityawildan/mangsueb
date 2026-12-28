@@ -1,10 +1,13 @@
-import type { SubtitleSegment, TimedWord } from '../types';
-import { batchWords, breakLines, isCompleteCover, linesToSegments, mergeWords, tidySegments } from '../utils/captions';
+import type { CaptionLine, SubtitleSegment, TimedWord } from '../types';
+import { batchWords, breakLines, linesToSegments, locateLines, mergeWords, tidySegments } from '../utils/captions';
 import { splitMp3 } from '../utils/mp3';
+import { applyHouseStyle } from '../utils/style';
 import { requestJson } from './api';
 import { StudioError } from './errors';
 
 const MAX_ATTEMPTS = 4;
+/** Free keys allow few requests per minute, so waiting is normal on long files. */
+const MAX_QUOTA_ATTEMPTS = 8;
 const PARALLEL_REQUESTS = 3;
 const RETRYABLE = new Set(['quota', 'busy', 'network', 'truncated']);
 
@@ -17,7 +20,7 @@ export interface Progress {
 export interface TranscriptionResult {
   segments: SubtitleSegment[];
   words: TimedWord[];
-  /** True when some lines were broken automatically instead of styled by the AI. */
+  /** True when the AI's wording and punctuation could not be used for some lines. */
   partlyUnstyled: boolean;
 }
 
@@ -31,7 +34,8 @@ const post = async (url: string, body: BodyInit, contentType: string): Promise<a
     try {
       return await requestJson(url, { method: 'POST', headers: { 'content-type': contentType }, body });
     } catch (error) {
-      if (!(error instanceof StudioError) || !RETRYABLE.has(error.code) || attempt >= MAX_ATTEMPTS) throw error;
+      if (!(error instanceof StudioError) || !RETRYABLE.has(error.code)) throw error;
+      if (attempt >= (error.code === 'quota' ? MAX_QUOTA_ATTEMPTS : MAX_ATTEMPTS)) throw error;
       const backoff = 2000 * 2 ** (attempt - 1) + Math.random() * 1000;
       await wait(Math.min(60_000, Math.max(backoff, error.retryAfterMs ?? 0)));
     }
@@ -94,28 +98,36 @@ export const generateTranscription = async (
 
   const batches = batchWords(words);
   let written = 0;
-  let partlyUnstyled = false;
   const reportWritten = () =>
     onProgress({ message: `Merapikan subtitle: ${written}/${batches.length} bagian`, fraction: 0.7 + 0.3 * (written / batches.length) });
   reportWritten();
-  const segments = await mapParallel(batches, async (batch, i) => {
-    let lines = await cached(`captions:${i}`, async () => {
+  const styled = await mapParallel(batches, async (batch, i) => {
+    const answer = await cached(`captions:${i}`, async () => {
       const body = JSON.stringify({ words: batch.map((w) => w.text), language });
-      // The model occasionally miscounts words, so give it a second try.
+      const foreignTerms: string[] = [];
       for (let attempt = 0; attempt < 2; attempt++) {
-        const answer = (await post('/api/captions', body, 'application/json')).lines;
-        if (isCompleteCover(answer, batch.length)) return answer;
+        const result = await post('/api/captions', body, 'application/json');
+        foreignTerms.push(...result.foreignTerms);
+        const lines = locateLines(result.lines, batch);
+        if (lines) return { lines, foreignTerms };
       }
-      return null;
+      return { lines: null, foreignTerms };
     });
-    if (!lines) {
-      partlyUnstyled = true;
-      lines = breakLines(batch);
-    }
     written++;
     reportWritten();
-    return linesToSegments(lines, batch);
+    return answer;
   });
 
-  return { segments: tidySegments(segments.flat()), words, partlyUnstyled };
+  // Style the whole recording at once, so a word is treated the same everywhere.
+  const lines: CaptionLine[] = [];
+  let offset = 0;
+  batches.forEach((batch, i) => {
+    for (const line of styled[i].lines ?? breakLines(batch)) {
+      lines.push({ ...line, first: line.first + offset, last: line.last + offset });
+    }
+    offset += batch.length;
+  });
+  const foreignTerms = styled.flatMap((batch) => batch.foreignTerms);
+  const segments = linesToSegments(applyHouseStyle(lines, foreignTerms, language), words);
+  return { segments: tidySegments(segments), words, partlyUnstyled: styled.some((batch) => !batch.lines) };
 };
