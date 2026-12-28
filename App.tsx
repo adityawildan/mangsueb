@@ -1,10 +1,12 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { AppStatus, SubtitleSegment, TimedWord } from './types';
 import { generateTranscription, JobCache, Progress } from './services/geminiService';
+import { checkSession } from './services/api';
 import { ErrorView, explainError, StudioError } from './services/errors';
 import { resyncSegments, tidySegments } from './utils/captions';
 import { applyReplacements, ReplacementTerm } from './utils/replacements';
 import { convertToSRT, parseSRT } from './utils/srtConverter';
+import PasscodeGate from './components/PasscodeGate';
 import FileUpload from './components/FileUpload';
 import TranscriptionDisplay from './components/TranscriptionDisplay';
 import Loader from './components/Loader';
@@ -18,6 +20,7 @@ import Background from './components/Background';
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 const App: React.FC = () => {
+  const [access, setAccess] = useState<'checking' | 'locked' | 'open'>('checking');
   const [status, setStatus] = useState<AppStatus>(AppStatus.Idle);
   const [file, setFile] = useState<File | null>(null);
   const [language, setLanguage] = useState<string>('Bahasa Indonesia');
@@ -28,6 +31,11 @@ const App: React.FC = () => {
   const [notice, setNotice] = useState<string>('');
   const [progress, setProgress] = useState<Progress>({ message: '', fraction: 0 });
   const jobCache = useRef<JobCache>(new Map());
+
+  useEffect(() => {
+    // The passcode screen explains any problem other than a missing session.
+    checkSession().then(() => setAccess('open'), () => setAccess('locked'));
+  }, []);
 
   const showError = (cause: unknown) => {
     setError(explainError(cause));
@@ -64,6 +72,12 @@ const App: React.FC = () => {
       setStatus(AppStatus.Success);
     } catch (cause) {
       console.error(cause);
+      if (cause instanceof StudioError && cause.code === 'passcode') {
+        // The session ended. Keep the file and finished parts for after unlocking.
+        setStatus(AppStatus.FileSelected);
+        setAccess('locked');
+        return;
+      }
       showError(cause);
     }
   }, [file, language, replacements]);
@@ -109,6 +123,8 @@ const App: React.FC = () => {
   };
 
   const renderMainContent = () => {
+    if (access === 'checking') return null;
+    if (access === 'locked') return <PasscodeGate onUnlock={() => setAccess('open')} />;
     switch (status) {
       case AppStatus.Processing:
         return <div className="mt-8"><Loader message={progress.message} progress={progress.fraction} /></div>;

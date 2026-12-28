@@ -3,7 +3,7 @@
 An AI-powered MP3 -> SRT subtitle generator, tuned for Bahasa Indonesia (EYD-style)
 and Shopee-specific terminology, running on Gemini.
 
-Your team needs no login or key of their own. The Gemini key stays on the
+Your team opens the app with one shared passcode. The Gemini key stays on the
 server and is never sent to the browser.
 
 ## How it works
@@ -23,7 +23,7 @@ The style rules and the Shopee vocabulary are in `server/gemini.ts`.
 
 1. `npm install`
 2. Copy `.env.example` to `.env.local` and paste in a Gemini API key
-   (create one at https://aistudio.google.com/apikey)
+   (create one at https://aistudio.google.com/apikey) and an `APP_PASSCODE`
 3. `npm run dev`
 
 Checks: `npm test`, `npm run lint`, `npm run build`.
@@ -34,8 +34,10 @@ Checks: `npm test`, `npm run lint`, `npm run build`.
    `VITE_GEMINI_API_KEY`: it was visible in the public website's code.
 2. In **Project Settings > Environment Variables**, add `GEMINI_API_KEY`, and
    delete `VITE_GEMINI_API_KEY`.
-3. Redeploy.
-4. Delete the old key in Google AI Studio.
+3. Add `APP_PASSCODE`: at least 12 characters, ideally 4-5 random words. Without
+   it the app refuses everyone.
+4. Redeploy. Changed variables only apply to new deployments.
+5. Delete the old key in Google AI Studio.
 
 Do **not** put an HTTP referrer (website) restriction on the new key. Requests
 now come from the server, so Google would block them. Restrict the key to the
@@ -47,6 +49,7 @@ without a code change.
 ## Notes
 
 - Only `.mp3` files up to 50 MB are supported (see `App.tsx`).
-- The API only accepts requests from the site itself, but that is not a login:
-  anyone who can open the site can use your quota. To limit access, turn on
-  Vercel's Deployment Protection, and set a budget alert in Google Cloud.
+- Entering the passcode signs a browser in for 30 days. To sign everyone out,
+  change `APP_PASSCODE` and redeploy; do this when someone leaves the team.
+- The passcode is shared, so the app cannot tell who used it. Set a budget alert
+  in Google Cloud as a safety net.

@@ -14,6 +14,11 @@ const ADMIN = 'Please contact whoever manages this app.';
 
 const EXPLANATIONS: Record<ErrorCode, { title: string; message: string }> = {
   config: { title: 'API Key Missing', message: `This deployment has no GEMINI_API_KEY. ${ADMIN}` },
+  passcode: { title: 'Passcode Required', message: 'Enter the team passcode to continue.' },
+  passcode_config: {
+    title: 'Passcode Not Set Up',
+    message: `This deployment needs an APP_PASSCODE of at least 12 characters. ${ADMIN}`,
+  },
   key: { title: 'API Key Rejected', message: `Google rejected the Gemini API key as invalid or expired. ${ADMIN}` },
   access: {
     title: 'Access Denied',
