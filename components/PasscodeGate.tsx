@@ -8,6 +8,7 @@ interface PasscodeGateProps {
 
 const PasscodeGate: React.FC<PasscodeGateProps> = ({ onUnlock }) => {
   const [passcode, setPasscode] = useState('');
+  const [isVisible, setIsVisible] = useState(false);
   const [message, setMessage] = useState('');
   const [isChecking, setIsChecking] = useState(false);
 
@@ -32,13 +33,24 @@ const PasscodeGate: React.FC<PasscodeGateProps> = ({ onUnlock }) => {
       <label htmlFor="passcode" className="block text-slate-400 mb-6 text-sm">Enter the team passcode to continue.</label>
       <input
         id="passcode"
-        type="password"
+        type={isVisible ? 'text' : 'password'}
         autoComplete="current-password"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         autoFocus
         value={passcode}
         onChange={(e) => setPasscode(e.target.value)}
-        className="w-full px-5 py-4 mb-4 bg-white/5 border border-white/10 rounded-2xl text-white text-center outline-none focus:border-secondary"
+        className="w-full px-5 py-4 mb-3 bg-white/5 border border-white/10 rounded-2xl text-white text-center outline-none focus:border-secondary"
       />
+      <button
+        type="button"
+        onClick={() => setIsVisible(!isVisible)}
+        aria-controls="passcode"
+        className="mb-4 text-xs text-slate-400 hover:text-white underline underline-offset-4"
+      >
+        {isVisible ? 'Hide passcode' : 'Show passcode'}
+      </button>
       {message && <p role="alert" className="text-red-400 text-sm mb-4">{message}</p>}
       <button
         type="submit"
