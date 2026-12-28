@@ -1,6 +1,7 @@
 import type { SubtitleSegment, TimedWord } from '../types';
 import { batchWords, breakLines, isCompleteCover, linesToSegments, mergeWords, tidySegments } from '../utils/captions';
 import { splitMp3 } from '../utils/mp3';
+import { requestJson } from './api';
 import { StudioError } from './errors';
 
 const MAX_ATTEMPTS = 4;
@@ -25,28 +26,10 @@ export type JobCache = Map<string, unknown>;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const postOnce = async (url: string, body: BodyInit, contentType: string): Promise<any> => {
-  let response: Response;
-  try {
-    response = await fetch(url, { method: 'POST', headers: { 'content-type': contentType }, body });
-  } catch {
-    throw new StudioError('network');
-  }
-  const data = await response.json().catch(() => null);
-  if (response.ok && data) return data;
-  if (data?.error?.code && typeof data.error.code === 'string') {
-    const { code, message, retryAfterMs } = data.error;
-    // The hosting platform reports its own failures with codes unknown to this app.
-    throw new StudioError(response.status >= 500 && /^\d+$|FUNCTION/.test(code) ? 'busy' : code, message, retryAfterMs);
-  }
-  if (response.status === 413) throw new StudioError('too_large');
-  throw new StudioError(response.status >= 502 ? 'busy' : 'unknown', `Server answered HTTP ${response.status}.`);
-};
-
 const post = async (url: string, body: BodyInit, contentType: string): Promise<any> => {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await postOnce(url, body, contentType);
+      return await requestJson(url, { method: 'POST', headers: { 'content-type': contentType }, body });
     } catch (error) {
       if (!(error instanceof StudioError) || !RETRYABLE.has(error.code) || attempt >= MAX_ATTEMPTS) throw error;
       const backoff = 2000 * 2 ** (attempt - 1) + Math.random() * 1000;

@@ -5,23 +5,25 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 const localApi = (env: Record<string, string>): Plugin => ({
   name: 'local-api',
   configureServer(server) {
-    const handlers: Record<string, string> = {
-      '/api/transcribe': 'handleTranscribe',
-      '/api/captions': 'handleCaptions',
+    const handlers: Record<string, [file: string, name: string]> = {
+      'POST /api/transcribe': ['/server/gemini.ts', 'handleTranscribe'],
+      'POST /api/captions': ['/server/gemini.ts', 'handleCaptions'],
+      'GET /api/session': ['/server/session.ts', 'handleSessionCheck'],
+      'POST /api/session': ['/server/session.ts', 'handleSignIn'],
     };
     server.middlewares.use(async (req, res, next) => {
-      const handler = handlers[(req.url ?? '').split('?')[0]];
-      if (!handler || req.method !== 'POST') return next();
+      const handler = handlers[`${req.method} ${(req.url ?? '').split('?')[0]}`];
+      if (!handler) return next();
       try {
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk as Buffer);
         const request = new Request(`http://localhost${req.url}`, {
-          method: 'POST',
+          method: req.method,
           headers: req.headers as Record<string, string>,
-          body: Buffer.concat(chunks),
+          body: req.method === 'POST' ? Buffer.concat(chunks) : undefined,
         });
-        const module = await server.ssrLoadModule('/server/gemini.ts');
-        const response: Response = await module[handler](request, env);
+        const module = await server.ssrLoadModule(handler[0]);
+        const response: Response = await module[handler[1]](request, env);
         res.statusCode = response.status;
         response.headers.forEach((value, name) => res.setHeader(name, value));
         res.end(await response.text());

@@ -1,6 +1,8 @@
 // Server-side only. This is the one place that reads the Gemini API key, so
 // the key never reaches the browser.
-import type { CaptionLine, ErrorCode, TimedWord } from '../types.js';
+import type { CaptionLine, TimedWord } from '../types.js';
+import { ApiError, assertSameOrigin, json, respond, type Env } from './http.js';
+import { assertSignedIn } from './session.js';
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const DEFAULT_TRANSCRIBE_MODEL = 'gemini-transcribe-1';
@@ -9,30 +11,11 @@ const UPSTREAM_TIMEOUT_MS = 55_000; // Just under maxDuration in vercel.json.
 const MAX_AUDIO_BYTES = 4.4 * 1024 * 1024; // Vercel rejects bodies over 4.5 MB.
 const MAX_WORDS = 600;
 
-type Env = Record<string, string | undefined>;
-
 const VOCABULARY = [
   'Shopee', 'Shopee Ads', 'ShopeePay', 'Shopee Live', 'Seller Centre', 'Flash Sale', 'Town Hall',
   'Affiliate Marketing Solution', 'Affiliate Marketplace', 'Affiliate', 'Livestream', 'Voucher',
   'Seller', 'Buyer', 'Penjual', 'Pembeli', 'omzet',
 ];
-
-export class ApiError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    message: string,
-    readonly status = 502,
-    readonly retryAfterMs?: number,
-  ) {
-    super(message);
-  }
-}
-
-const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-  });
 
 /** Turns an error response from Google into one the interface can explain. */
 export const mapGoogleError = (status: number, body: any): ApiError => {
@@ -188,42 +171,29 @@ export const writeCaptions = async (words: string[], language: string, env: Env)
   }
 };
 
-/** Stops other websites from calling these endpoints. It is not a login. */
-const assertSameOrigin = (request: Request): void => {
-  const site = request.headers.get('sec-fetch-site');
-  if (site && site !== 'same-origin') throw new ApiError('access', 'Cross-site requests are not allowed.', 403);
-};
-
-const respond = async (request: Request, run: () => Promise<unknown>): Promise<Response> => {
-  try {
-    assertSameOrigin(request);
-    return json(await run());
-  } catch (error) {
-    const known = error instanceof ApiError ? error : new ApiError('unknown', 'Unexpected server error.', 500);
-    console.error(`[gemini] ${known.code}: ${known.message}`, error instanceof ApiError ? '' : error);
-    return json({ error: { code: known.code, message: known.message, retryAfterMs: known.retryAfterMs } }, known.status);
-  }
-};
-
 const readLanguage = (value: unknown): string => (value === 'English' ? 'English' : 'Bahasa Indonesia');
 
 /** POST /api/transcribe?language=... with raw MP3 bytes as the body. */
 export const handleTranscribe = (request: Request, env: Env): Promise<Response> =>
-  respond(request, async () => {
+  respond(async () => {
+    assertSameOrigin(request);
+    assertSignedIn(request, env);
     const audio = new Uint8Array(await request.arrayBuffer());
     if (audio.length === 0) throw new ApiError('bad_request', 'No audio received.', 400);
     if (audio.length > MAX_AUDIO_BYTES) throw new ApiError('too_large', 'Audio chunk is too large.', 413);
     const language = readLanguage(new URL(request.url, 'http://localhost').searchParams.get('language'));
-    return { words: await transcribeAudio(audio, language, env) };
+    return json({ words: await transcribeAudio(audio, language, env) });
   });
 
 /** POST /api/captions with { words: string[], language }. */
 export const handleCaptions = (request: Request, env: Env): Promise<Response> =>
-  respond(request, async () => {
+  respond(async () => {
+    assertSameOrigin(request);
+    assertSignedIn(request, env);
     const body: any = await request.json().catch(() => null);
     const words = body?.words;
     if (!Array.isArray(words) || words.length === 0 || words.length > MAX_WORDS || !words.every((w) => typeof w === 'string' && w.length <= 100)) {
       throw new ApiError('bad_request', 'Invalid word list.', 400);
     }
-    return { lines: await writeCaptions(words, readLanguage(body.language), env) };
+    return json({ lines: await writeCaptions(words, readLanguage(body.language), env) });
   });

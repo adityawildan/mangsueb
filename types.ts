@@ -20,6 +20,8 @@ export interface CaptionLine {
 
 export type ErrorCode =
   | 'config'
+  | 'passcode'
+  | 'passcode_config'
   | 'key'
   | 'access'
   | 'quota'
